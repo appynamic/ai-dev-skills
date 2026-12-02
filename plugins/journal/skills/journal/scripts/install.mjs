@@ -18,7 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLOUD_RUNTIME_DIR, CLOUD_RUNTIME_FILES, cloudHookProblems, cloudPluginProblems, pluginInstallProblems, resolveJournalDir, withCloudHooks, withCloudPlugin } from './journal-lib.mjs';
+import { CLOUD_RUNTIME_DIR, CLOUD_RUNTIME_FILES, cloudHookProblems, cloudPluginProblems, defenderExclusionCommand, pluginInstallProblems, resolveJournalDir, withCloudHooks, withCloudPlugin } from './journal-lib.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(SCRIPT_DIR, '..');
@@ -535,6 +535,9 @@ function main() {
 	// Surfaced right away rather than only on --check: a wrong install scope is the one setup
 	// failure that leaves no trace at all (no hook runs, so nothing reaches journal-errors.log).
 	if (!opts.uninstall && t.name === 'claude') for (const p of installScopeProblems(root)) log(opts, `⚠ ${p}`);
+	// Suggested only, never run: needs an elevated PowerShell and lowers protection (user's call).
+	const defender = opts.uninstall ? null : defenderExclusionCommand(root, process.platform);
+	if (defender) log(opts, `\nTip (Windows) — faster installs/builds/tests: exclude the project (node_modules included) from Microsoft Defender, in PowerShell as admin:\n  ${defender}`);
 	if (!opts.uninstall && !opts.dryRun) log(opts, t.name === 'claude' ? '\nVerify the plugin is enabled with `/plugin`, then `install.mjs --check`.' : '\nVerify the plugin is enabled (Antigravity › Settings › Plugins), then `install.mjs --target antigravity --check`.');
 }
 

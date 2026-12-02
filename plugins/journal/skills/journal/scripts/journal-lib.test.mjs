@@ -420,6 +420,17 @@ describe('plugin install scope', () => {
 	});
 });
 
+describe('defender exclusion', () => {
+	it('suggests excluding the project root on Windows only', () => {
+		const W = String.raw;
+		assert.equal(lib.defenderExclusionCommand('C:/www/app', 'win32'), W`Add-MpPreference -ExclusionPath 'C:\www\app'`);
+		assert.equal(lib.defenderExclusionCommand('C:\\www\\app\\', 'win32'), W`Add-MpPreference -ExclusionPath 'C:\www\app'`);
+		assert.equal(lib.defenderExclusionCommand("C:/Users/O'Neil/app", 'win32'), W`Add-MpPreference -ExclusionPath 'C:\Users\O''Neil\app'`);
+		assert.equal(lib.defenderExclusionCommand('/repo', 'linux'), null);
+		assert.equal(lib.defenderExclusionCommand('/repo', 'darwin'), null);
+	});
+});
+
 describe('journal dir', () => {
 	const W = String.raw;
 	const pick = (/** @type {ReturnType<typeof lib.resolveJournalDir>} */ r) => ({ dir: r.dir, dirRel: r.dirRel, label: r.label, external: r.external });

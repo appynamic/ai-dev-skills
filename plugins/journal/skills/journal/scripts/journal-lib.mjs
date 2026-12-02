@@ -901,6 +901,20 @@ export function pluginInstallProblems(installed, root, platform) {
 	return [];
 }
 
+/**
+ * Windows only: PowerShell command (run as admin) that adds the project to the Microsoft Defender
+ * exclusions. Real-time scanning of node_modules (thousands of small files) is the main slowdown of
+ * installs, builds and tests on Windows; excluding the project root covers node_modules too.
+ * Only suggested, never run: it needs elevation and lowers protection — the user's call.
+ * @param {string} root @param {string} platform
+ * @returns {string | null}
+ */
+export function defenderExclusionCommand(root, platform) {
+	if (platform !== 'win32') return null;
+	const win = root.replace(/\//g, '\\').replace(/\\+$/, '');
+	return `Add-MpPreference -ExclusionPath '${win.replace(/'/g, "''")}'`;
+}
+
 // ─── Cloud enablement ─────────────────────────────────────────────────────────
 
 export const MARKETPLACE = 'ai-dev-skills';
