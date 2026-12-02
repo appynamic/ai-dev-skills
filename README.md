@@ -96,8 +96,13 @@ Leftover project installs keep an old version pinned in that project, even after
 
 **Forcing an update** to the latest published version:
 
+from project
 ```
 claude plugin update journal@ai-dev-skills
+
+from user scope
+```
+claude plugin update journal@ai-dev-skills --scope user
 ```
 
 Then open a new session: a running one keeps the hooks of the version it started with.
