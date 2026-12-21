@@ -37,6 +37,40 @@ export const TARGETS = {
 function hookScriptRel(configDir = '.claude') {
 	return `${configDir}/journal-git-hook.mjs`;
 }
+
+/**
+ * Config dirs of the OTHER agents' installs still present in the project (their hook script or
+ * config): shared pieces — the prepare-commit-msg block, core.hooksPath, package.json prepare —
+ * must survive uninstalling one agent while another still journals.
+ * @param {string} root @param {string} [configDir]
+ */
+function otherInstalls(root, configDir = '.claude') {
+	return Object.values(TARGETS)
+		.map((t) => t.configDir)
+		.filter((d) => d !== configDir && ['journal-git-hook.mjs', 'journal.config.json'].some((f) => fs.existsSync(path.join(root, d, f))));
+}
+
+/**
+ * Per-agent markers for .gitattributes/.gitignore, so Claude Code and Antigravity installs coexist.
+ * @param {Target} t
+ */
+function targetMarkers(t) {
+	return { start: `# journal-skill:${t.name}:start`, end: `# journal-skill:${t.name}:end` };
+}
+
+/**
+ * Pre-coexistence installs wrote ONE shared `# journal-skill:start/end` block: rename it to the
+ * markers of the agent whose paths it holds, so a later install of the other agent leaves it alone.
+ * @param {string} text
+ */
+function migrateLegacyBlock(text) {
+	const re = new RegExp(`(^|\\n)${escapeRe(BLOCK_START)}\\n([\\s\\S]*?)${escapeRe(BLOCK_END)}(?=\\n|$)`);
+	const m = re.exec(text);
+	if (!m) return text;
+	const owner = Object.values(TARGETS).find((t) => m[2].includes(`${t.configDir}/`)) ?? TARGETS.claude;
+	const { start, end } = targetMarkers(owner);
+	return `${text.slice(0, m.index)}${m[1]}${start}\n${m[2]}${end}${text.slice(m.index + m[0].length)}`;
+}
 const PREPARE_CMD = 'git config core.hooksPath .githooks';
 const BLOCK_START = '# journal-skill:start';
 const BLOCK_END = '# journal-skill:end';
@@ -201,7 +235,11 @@ export function installGitHook(root, opts = {}) {
 	// A marked block (like .gitattributes/.gitignore/CLAUDE.md below), not a single suffixed line:
 	// our comment lines need removing on uninstall too, and an existing hook (husky…) may have its
 	// own unrelated comments that must NOT be mistaken for ours.
-	const block = (read(path.join(TEMPLATES, 'prepare-commit-msg')) ?? 'node "$(git rev-parse --show-toplevel)/{{hookScript}}" "$@"').replaceAll('{{hookScript}}', scriptRel);
+	// Agent-agnostic (runs whichever of .claude/ and .agents/ scripts exist): a Claude Code session and
+	// an Antigravity conversation both re-install it, and must write the very same bytes.
+	const block = read(path.join(TEMPLATES, 'prepare-commit-msg')) ?? 'node "$(git rev-parse --show-toplevel)/.claude/journal-git-hook.mjs" "$@"';
+	// Another agent still journals here: its scripts need the shared block (and core.hooksPath).
+	if (opts.uninstall && otherInstalls(root, opts.configDir).length) return;
 	const base = prev !== null ? prev.replace(/\r\n/g, '\n') : '';
 	const shebangMatch = base.match(/^#!.*\n?/);
 	const shebang = shebangMatch ? shebangMatch[0] : '#!/bin/sh\n';
@@ -256,9 +294,10 @@ export function installGitHook(root, opts = {}) {
 /** @param {string} root @param {JournalDir} jd @param {Target} t @param {Opts & { uninstall?: boolean }} opts */
 function installGitattributes(root, jd, t, opts) {
 	const file = path.join(root, '.gitattributes');
-	const prev = read(file) ?? '';
+	const prev = migrateLegacyBlock((read(file) ?? '').replace(/\r\n/g, '\n'));
+	const { start, end } = targetMarkers(t);
 	const block = ['.githooks/* text eol=lf', `${hookScriptRel(t.configDir)} text eol=lf`, `${t.configDir}/journal.config.json text eol=lf`, ...(jd.dirRel ? [`${jd.dirRel}/*.md text eol=lf`] : [])].join('\n');
-	const next = upsertBlock(prev.replace(/\r\n/g, '\n'), BLOCK_START, BLOCK_END, opts.uninstall ? null : block);
+	const next = upsertBlock(prev, start, end, opts.uninstall ? null : block);
 	if (opts.uninstall && !next.trim() && read(file) !== null) {
 		log(opts, `  - .gitattributes${opts.dryRun ? ' (dry-run)' : ''}`);
 		if (!opts.dryRun) fs.rmSync(file);
@@ -270,22 +309,27 @@ function installGitattributes(root, jd, t, opts) {
 /** @param {string} root @param {Target} t @param {Opts & { uninstall?: boolean }} opts */
 function installGitignore(root, t, opts) {
 	const file = path.join(root, '.gitignore');
-	const prev = (read(file) ?? '').replace(/\r\n/g, '\n');
+	const prev = migrateLegacyBlock((read(file) ?? '').replace(/\r\n/g, '\n'));
+	const { start, end } = targetMarkers(t);
 	// settings.local.json holds machine-specific permissions and absolute paths: a `git add .claude`
 	// must not sweep it in next to journal.config.json (which IS meant to be shared/committed).
 	// journal-discarded is per-machine session state (ids of sessions dropped with `discard`), like
 	// journal-state.json (Antigravity: last journaled step per conversation) and journal-autotitled
 	// (sessions whose draft already got its auto-title attempt).
-	const outside = upsertBlock(prev, BLOCK_START, BLOCK_END, null);
+	// journal-state.json is listed for every agent: Antigravity falls back to .claude/ when only
+	// Claude Code was set up (journal.mjs configDirFor).
+	const outside = upsertBlock(prev, start, end, null);
 	const cd = t.configDir;
-	const wanted = [...t.ignore, `${cd}/journal.config.local.json`, `${cd}/journal-errors.log`, `${cd}/journal-discarded`, `${cd}/journal-autotitled`].filter((l) => !outside.split('\n').some((x) => x.trim() === l));
-	const next = upsertBlock(prev, BLOCK_START, BLOCK_END, opts.uninstall || !wanted.length ? null : wanted.join('\n'));
-	if (!opts.uninstall && !wanted.length && !prev.includes(BLOCK_START)) return log(opts, '  = .gitignore');
+	const wanted = [...new Set([...t.ignore, `${cd}/journal.config.local.json`, `${cd}/journal-errors.log`, `${cd}/journal-discarded`, `${cd}/journal-autotitled`, `${cd}/journal-state.json`])].filter((l) => !outside.split('\n').some((x) => x.trim() === l));
+	const next = upsertBlock(prev, start, end, opts.uninstall || !wanted.length ? null : wanted.join('\n'));
+	if (!opts.uninstall && !wanted.length && !prev.includes(start)) return log(opts, '  = .gitignore');
 	apply(file, next, opts, '.gitignore');
 }
 
-/** @param {string} root @param {boolean} usesGithooksDir @param {Opts & { uninstall?: boolean }} opts */
+/** @param {string} root @param {boolean} usesGithooksDir @param {Opts & { uninstall?: boolean, configDir?: string }} opts */
 function installPackageJson(root, usesGithooksDir, opts) {
+	// The other agent's install still relies on core.hooksPath being re-set on each fresh clone.
+	if (opts.uninstall && otherInstalls(root, opts.configDir).length) return log(opts, '  = package.json (prepare, still used by another agent)');
 	const file = path.join(root, 'package.json');
 	const prev = read(file);
 	if (prev === null) return;
@@ -431,6 +475,11 @@ function check(root, jd, t) {
 	if (jd.external) problems.push(...externalDirProblems(jd));
 	if (jd.external && !readJson(localConfigPath(root, t)).dir) problems.push(`\`dir\` outside the repo is in the shared journal.config.json: move it to ${t.configDir}/journal.config.local.json (its path differs per machine)`);
 	if (!read(path.join(root, scriptRel))) problems.push(`${scriptRel} missing`);
+	for (const other of Object.values(TARGETS)) {
+		if (other.name === t.name || read(projectConfigPath(root, other)) === null || read(projectConfigPath(root, t)) === null) continue;
+		const key = (/** @type {any} */ c) => JSON.stringify([c.dir ?? 'docs/journals', c.project ?? '']);
+		if (key(effectiveConfig(root, t)) !== key(effectiveConfig(root, other))) problems.push(`${t.configDir}/journal.config.json and ${other.configDir}/journal.config.json point to different journals (dir/project): align them so both agents journal in one place`);
+	}
 	const { dir } = resolveHookDir(root);
 	const hook = read(path.join(dir, 'prepare-commit-msg'));
 	if (!hook?.includes('# journal-skill')) problems.push(`git hook prepare-commit-msg missing (${path.relative(root, dir) || dir})`);
@@ -523,7 +572,7 @@ function main() {
 	installGitHook(root, { ...opts, configDir: t.configDir });
 	installGitattributes(root, jd, t, opts);
 	installGitignore(root, t, opts);
-	installPackageJson(root, usesGithooksDir, opts);
+	installPackageJson(root, usesGithooksDir, { ...opts, configDir: t.configDir });
 	installMemoryFile(root, jd, t, opts);
 	if (t.name === 'claude') {
 		installSettings(root, opts);

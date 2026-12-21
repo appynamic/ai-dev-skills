@@ -510,3 +510,27 @@ describe('commit guard: heredocs', () => {
 		assert.deepEqual(lib.commitDirs("cat > f <<'EOF'\ncd /elsewhere\ngit commit\nEOF"), []);
 	});
 });
+
+describe('continuationTurn (turn started by a background task notification)', () => {
+	const prompt = { type: 'user', origin: { kind: 'human' }, message: { content: 'analyse ça' } };
+	const waiting = { type: 'assistant', message: { content: [{ type: 'text', text: "J'attends l'agent." }] } };
+	const notif = { type: 'user', origin: { kind: 'task-notification' }, message: { content: '<task-notification>\n<status>completed</status>' } };
+	const tool = { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } };
+	const conclusion = { type: 'assistant', message: { content: [{ type: 'text', text: 'Conclusion.' }] } };
+
+	it('returns the entries after the notification, so its reply is not lost', () => {
+		const turn = lib.continuationTurn([prompt, waiting, notif, tool, conclusion]);
+		assert.deepEqual(turn, [tool, conclusion]);
+		assert.deepEqual(lib.extractAssistantBlocks(turn ?? [], 'final'), [{ type: 'text', text: 'Conclusion.' }]);
+	});
+
+	it('also recognises a notification without origin metadata', () => {
+		const bare = { type: 'user', message: { content: '<task-notification>\n</task-notification>' } };
+		assert.deepEqual(lib.continuationTurn([prompt, waiting, bare, conclusion]), [conclusion]);
+	});
+
+	it('is null when the latest activity follows a typed prompt (e.g. a /journal command)', () => {
+		assert.equal(lib.continuationTurn([prompt, waiting]), null);
+		assert.equal(lib.continuationTurn([notif, conclusion, prompt, waiting]), null);
+	});
+});

@@ -580,6 +580,27 @@ export function currentTurn(entries) {
 }
 
 /**
+ * A turn the harness started on its own after the last real prompt (a background agent's
+ * `task-notification`…): no UserPromptSubmit fires for it, so no turn is open in the journal and
+ * its reply would be lost. Returns the entries after the last such trigger, or null when the
+ * latest activity belongs to a typed prompt.
+ * @param {any[]} entries
+ */
+export function continuationTurn(entries) {
+	const lastPrompt = promptIndexes(entries).at(-1) ?? -1;
+	for (let i = entries.length - 1; i > lastPrompt; i--) {
+		const e = entries[i];
+		if (e?.type !== 'user' || e.isSidechain || e.isMeta) continue;
+		const c = e.message?.content;
+		if (Array.isArray(c) && c.some((b) => b?.type === 'tool_result')) continue;
+		const kind = e.origin?.kind;
+		const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => b?.text ?? '').join('') : '';
+		if ((kind && kind !== 'human') || /^\s*<task-notification>/.test(text)) return entries.slice(i + 1);
+	}
+	return null;
+}
+
+/**
  * Called from UserPromptSubmit: the new prompt may or may not already be in the transcript.
  * @param {any[]} entries @param {string} newPrompt
  */

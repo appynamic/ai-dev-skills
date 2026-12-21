@@ -306,9 +306,13 @@ function hookStop(ctx, input) {
 	if (!name) return;
 	const file = path.join(ctx.dir, name);
 	const content = read(file);
-	// No open turn = the prompt was a /journal command or the session is paused.
-	if (lib.isPaused(content, sid) || !lib.hasPendingReply(content)) return;
-	const turn = lib.currentTurn(readTranscript(input.transcript_path));
+	if (lib.isPaused(content, sid)) return;
+	const entries = readTranscript(input.transcript_path);
+	// No open turn = the prompt was a /journal command, or the turn was started by the harness itself
+	// (a background agent's notification): the latter's reply is appended after the previous one.
+	const turn = lib.hasPendingReply(content) ? lib.currentTurn(entries) : lib.continuationTurn(entries);
+	if (!turn) return;
+	if (!lib.hasPendingReply(content) && !lib.extractAssistantBlocks(turn, 'text').length) return;
 	const blocks = lib.reconcileLastMessage(lib.extractAssistantBlocks(turn, ctx.verbosity), input.last_assistant_message, ctx.verbosity);
 	const files = lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs);
 	appendBlock(file, lib.renderReply({ time: lib.localTime(), blocks: redactBlocks(ctx, blocks), files, labels: ctx.labels }));

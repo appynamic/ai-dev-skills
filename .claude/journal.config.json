@@ -1,0 +1,7 @@
+{
+	"dir": "docs/journals",
+	"verbosity": {
+		"default": "final",
+		"web": "text+tools"
+	}
+}

@@ -1,0 +1,6 @@
+# journal-skill:claude:start
+.githooks/* text eol=lf
+.claude/journal-git-hook.mjs text eol=lf
+.claude/journal.config.json text eol=lf
+docs/journals/*.md text eol=lf
+# journal-skill:claude:end
