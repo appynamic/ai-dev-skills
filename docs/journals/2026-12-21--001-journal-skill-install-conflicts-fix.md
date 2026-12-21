@@ -216,3 +216,27 @@ _⚙ claude-opus-5-5 + claude-fable-5-2 · high · fin : 9 % 5h / 2 % hebdo (uti
 J'installe la status line sur ta machine ? Ça modifie ton `~/.claude/settings.json` (réglages globaux), donc j'attends ton accord.
 
 <!-- journal:reply -->
+
+--------------------------------------------
+
+> oui install le status line
+
+<!-- journal:turn -->
+
+**Claude** · 11:20
+
+La status line est installée dans tes réglages globaux, mais elle ne tourne pas encore dans cette session : aucun quota n'a été enregistré pour l'instant.
+
+**Ce qui a changé** : seule la clé `statusLine` a été ajoutée à `~/.claude/settings.json` (+4 lignes). Elle lance `C:\Users\Nikko\.claude\journal-statusline.mjs`. Copie de ton ancien fichier : `C:\Users\Nikko\AppData\Local\Temp\claude\ce5f37d40eb6938b\6f4bc2d4-0a06-47f4-8c69-d3a43b605efb\scratchpad\settings.before-statusline.json`
+
+**Pourquoi rien encore** : `~/.claude/journal-usage.json` n'existe pas. Soit les réglages ne sont relus qu'au démarrage d'une session, soit l'extension VS Code n'exécute pas de status line.
+
+**Pour trancher** :
+1. Ouvre `claude` dans un terminal et envoie un message. La barre du bas doit afficher `Opus 5.5 · high · 5h x% · 7d y%`, et le fichier `journal-usage.json` doit apparaître.
+2. Ensuite, ouvre une nouvelle session dans VS Code et regarde si le fichier se met à jour pendant que tu y travailles.
+
+Si l'extension VS Code n'exécute pas la status line, le journal y affichera quand même le modèle et l'effort, plus les derniers quotas enregistrés par le CLI du terminal.
+
+Pour revenir en arrière : `node plugins/journal/skills/journal/scripts/install.mjs --statusline --uninstall`.
+
+<!-- journal:reply -->
