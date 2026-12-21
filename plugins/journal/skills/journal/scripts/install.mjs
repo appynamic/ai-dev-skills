@@ -4,7 +4,7 @@
 // project. Hooks themselves need NO setup — they load automatically once the plugin is enabled
 // (hooks/hooks.json, via ${CLAUDE_PLUGIN_ROOT}). This script only touches what a plugin cannot
 // wire up by itself:
-//   node install.mjs [--target claude|antigravity] [--dry-run] [--check] [--uninstall] [--hooks-only]
+//   node install.mjs [--target claude|antigravity|both] [--dry-run] [--check] [--uninstall] [--hooks-only]
 //          [--dir <path>] [--project <name>] [--verbosity <final|text|text+tools>] [--verbosity-web <…>]
 //   node install.mjs --statusline [--uninstall]   (user level, Claude Code: quotas for the usage lines)
 // --target antigravity keeps the config in .agents/ and the agent instructions in AGENTS.md (the
@@ -591,9 +591,11 @@ function parseArgs(argv) {
 	const verbosity = val('--verbosity');
 	const verbosityWeb = val('--verbosity-web');
 	for (const v of [verbosity, verbosityWeb]) if (v && !levels.includes(v)) throw new Error(`invalid verbosity: ${v} (${levels.join(' | ')})`);
-	const target = TARGETS[val('--target') ?? 'claude'];
-	if (!target) throw new Error(`invalid target: ${val('--target')} (${Object.keys(TARGETS).join(' | ')})`);
-	return { target, dryRun: argv.includes('--dry-run'), check: argv.includes('--check'), uninstall: argv.includes('--uninstall'), hooksOnly: argv.includes('--hooks-only'), statusline: argv.includes('--statusline'), quiet: argv.includes('--quiet'), dir: val('--dir'), project: val('--project'), verbosity, verbosityWeb };
+	// `both`: switching between Claude Code and Antigravity on the same project.
+	const name = val('--target') ?? 'claude';
+	const targets = name === 'both' ? [TARGETS.claude, TARGETS.antigravity] : TARGETS[name] ? [TARGETS[name]] : null;
+	if (!targets) throw new Error(`invalid target: ${name} (${[...Object.keys(TARGETS), 'both'].join(' | ')})`);
+	return { targets, target: targets[0], dryRun: argv.includes('--dry-run'), check: argv.includes('--check'), uninstall: argv.includes('--uninstall'), hooksOnly: argv.includes('--hooks-only'), statusline: argv.includes('--statusline'), quiet: argv.includes('--quiet'), dir: val('--dir'), project: val('--project'), verbosity, verbosityWeb };
 }
 
 function main() {
@@ -605,23 +607,44 @@ function main() {
 		log(opts, `${opts.uninstall ? 'Removing' : 'Setting up'} the journal status line (Claude Code quotas)${opts.dryRun ? ' (dry-run)' : ''}`);
 		return installStatusline(opts);
 	}
-	const cfg = effectiveConfig(root, t);
-	const jd = resolveJournalDir(root, { dir: opts.dir ?? cfg.dir, project: opts.project ?? cfg.project }, os.homedir());
+	/** @param {Target} target */
+	const journalDir = (target) => {
+		const cfg = effectiveConfig(root, target);
+		return resolveJournalDir(root, { dir: opts.dir ?? cfg.dir, project: opts.project ?? cfg.project }, os.homedir());
+	};
 	if (opts.check) {
-		const problems = check(root, jd, t);
+		const problems = [...new Set(opts.targets.flatMap((target) => check(root, journalDir(target), target)))];
 		if (problems.length) {
 			process.stdout.write(`✗ ${problems.length} problem(s):\n${problems.map((p) => `  - ${p}`).join('\n')}\n`);
 			process.exitCode = 1;
 		} else process.stdout.write('✓ journal set up, nothing git-ignored\n');
 		return;
 	}
+	// Uninstalling one agent keeps what the other still uses; with both, the last one removes it.
+	const usesGithooksDir = path.resolve(resolveHookDir(root).dir) === path.resolve(root, '.githooks');
+	for (const target of opts.targets) installTarget(root, journalDir(target), target, opts, usesGithooksDir);
+	// Suggested only, never run: needs an elevated PowerShell and lowers protection (user's call).
+	const defender = opts.uninstall ? null : defenderExclusionCommand(root, process.platform);
+	if (defender) log(opts, `\nTip (Windows) — faster installs/builds/tests: exclude the project (node_modules included) from Microsoft Defender, in PowerShell as admin:\n  ${defender}`);
+	if (opts.uninstall || opts.dryRun) return;
+	const names = opts.targets.map((x) => x.name);
+	if (names.includes('claude')) log(opts, '\nClaude Code: verify the plugin is enabled with `/plugin`.');
+	if (names.includes('antigravity')) log(opts, 'Antigravity: verify the plugin is enabled (Settings › Plugins).');
+	log(opts, `Then \`install.mjs${names.length > 1 ? ' --target both' : names[0] === 'antigravity' ? ' --target antigravity' : ''} --check\`.`);
+}
+
+/**
+ * Sets up (or removes) one agent's side. Shared pieces (git hook block, package.json prepare) are
+ * agent-agnostic and idempotent, so running it for both agents in a row is safe.
+ * @param {string} root @param {JournalDir} jd @param {Target} t @param {ReturnType<typeof parseArgs>} opts @param {boolean} usesGithooksDir
+ */
+function installTarget(root, jd, t, opts, usesGithooksDir) {
 	log(opts, `${opts.uninstall ? 'Removing' : 'Setting up'} the journal plugin (${t.name}) in ${root}${opts.dryRun ? ' (dry-run)' : ''}`);
 	// Resolved BEFORE installGitHook, which — if it creates .githooks — sets core.hooksPath as a
 	// side effect; resolving again afterwards would then always see an existing hooksPath.
 	// `usesGithooksDir` (not resolveHookDir's own `setHooksPath`, which only means "wasn't set
 	// yet this run") is what installPackageJson needs: is OUR .githooks what governs this repo,
 	// whether just created now or already set by a previous run.
-	const usesGithooksDir = path.resolve(resolveHookDir(root).dir) === path.resolve(root, '.githooks');
 	installConfig(root, t, opts);
 	installGitHook(root, { ...opts, configDir: t.configDir });
 	installGitattributes(root, jd, t, opts);
@@ -638,10 +661,6 @@ function main() {
 	// Surfaced right away rather than only on --check: a wrong install scope is the one setup
 	// failure that leaves no trace at all (no hook runs, so nothing reaches journal-errors.log).
 	if (!opts.uninstall && t.name === 'claude') for (const p of installScopeProblems(root)) log(opts, `⚠ ${p}`);
-	// Suggested only, never run: needs an elevated PowerShell and lowers protection (user's call).
-	const defender = opts.uninstall ? null : defenderExclusionCommand(root, process.platform);
-	if (defender) log(opts, `\nTip (Windows) — faster installs/builds/tests: exclude the project (node_modules included) from Microsoft Defender, in PowerShell as admin:\n  ${defender}`);
-	if (!opts.uninstall && !opts.dryRun) log(opts, t.name === 'claude' ? '\nVerify the plugin is enabled with `/plugin`, then `install.mjs --check`.' : '\nVerify the plugin is enabled (Antigravity › Settings › Plugins), then `install.mjs --target antigravity --check`.');
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

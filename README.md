@@ -177,6 +177,8 @@ node <clone>/plugins/journal/skills/journal/scripts/install.mjs --target antigra
 
 Same files as for Claude Code, under `.agents/` instead of `.claude/`: `.agents/journal.config.json`, `.agents/journal-git-hook.mjs`, the `AGENTS.md` section, plus the shared `.githooks/`, `.gitattributes`, `.gitignore`, `package.json` and `docs/journals/README.md`. `--uninstall` removes them; `--check` verifies the setup.
 
+**Switching between Claude Code and Antigravity on the same project**: `--target both` sets up both in one run (`/journal init` asks which agents). Both write to the same journals directory; the git hook is shared and runs whichever of `.claude/` and `.agents/` scripts exist; `.gitignore`/`.gitattributes` get one block per agent. Options such as `--dir` are written to both configs. `--uninstall` with one target keeps what the other still uses.
+
 Then **start a new conversation**.
 
 ## How it works
@@ -214,7 +216,7 @@ The only things `/journal init` writes into your project are the two genuinely p
 
 - `usage` — a line under each prompt and each reply with the model, the effort and the subscription quotas, each agent in its own convention: `_⚙ claude-opus-5-5 · high · début : 2 % 5h / 1 % hebdo (utilisé)_` … `_⚙ claude-opus-5-5 · high · fin : 9 % 5h / 2 % hebdo (utilisé)_` (Claude Code counts what is used, from 0 %); Antigravity shows the driving model and its effort (`_⚙ gemini-3.8-flash · low_`). Every model used in a turn is listed (Fable included). `false` turns it off.
   - **Claude Code quotas** need the journal status line, once per machine: `node install.mjs --statusline` (`--uninstall` to remove). Hooks never receive the quotas; the status line input does. The script saves them to `~/.claude/journal-usage.json` with no model call and no network. A status line you already had keeps rendering. Not verified: whether clients other than the terminal CLI (IDE extension, web) run a status line. Where none runs, the line shows the model and effort, plus the last quotas the CLI saved on this machine, if any. A turn's end figures can lag by one API response, because the status line refreshes just after the reply. The next prompt's start figures catch up.
-  - **Antigravity quotas** are not read yet. Antigravity only exposes them through its local language server, not to hooks; this is a possible later addition.
+  - **Antigravity quotas** are not read. Hooks don't receive them. Locally, only Antigravity's own language server exposes them, through internal endpoints: a possible later addition. In Antigravity on the web (remote agents in Google's cloud workspace), no such server runs and no public API or variable exposes quotas, so only the model and effort can be recorded there.
 
 Change `dir` or verbosity later with `/journal init` again, or `/journal verbosity <level> [--web]` for verbosity alone.
 

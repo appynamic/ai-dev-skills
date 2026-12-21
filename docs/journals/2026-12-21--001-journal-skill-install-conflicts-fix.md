@@ -335,3 +335,49 @@ J'ai passé le plugin journal de 1.5.0 à 1.5.1 dans [.claude-plugin/marketplace
 Une fois que tu auras poussé, mets à jour le plugin installé au niveau user (toujours en 1.5.0), puis ouvre une nouvelle session : c'est seulement là que l'avertissement de `--check` sera actif.
 
 <!-- journal:reply -->
+
+--------------------------------------------
+
+> quand on init le project, peux on installer directement les deux : claude et antigravity comme j'ai l'habitude de switcher entre les deux providers ?
+
+<!-- journal:turn -->
+
+**Claude** · 11:36 · _(tour interrompu)_
+
+Je restructure `main()` pour boucler sur les cibles, et j'ajoute au hook git un repli sur la config `.claude/` (comme le fait déjà `configDirFor`).
+
+<!-- journal:reply -->
+
+--------------------------------------------
+
+> deplus pour antigravity (web) pas local :
+>
+> <pasted_content id="7c63">
+> Non, dans la version web autonome d'Antigravity (Remote Agents sur antigravity.google.com, qui s'exécute dans un espace cloud isolé géré par Google), une routine de journalisation automatique ne peut pas lire le quota consommé ni le quota restant d'un modèle.   Ce qui est exact (et la nuance) dans la réponse d'AntigravityExact sur le fond : les agents autonomes ou planifiés n'ont aujourd'hui accès à aucune API publique en lecture seule, variable d'environnement ni outil d'exécution (runtime) permettant de lire le quota d'un compte personnel. Une demande d'évolution existe justement sur le forum officiel Google AI Developers pour exposer ce type de télémétrie aux agents.   Exact sur modelName : un identifiant comme gemini-3.8-flash-low expose bien le modèle (gemini-3.8-flash) et son niveau de réflexion (low), contrairement aux compteurs de quota qui ne sont pas injectés dans les journaux de l'agent.   Petite nuance sur la source du quota : le quota n'est pas uniquement accessible via le serveur de langage local (language_server, interrogé par certains outils tiers via des endpoints locaux internes comme RetrieveUserQuotaSummary ou GetUserStatus protégés par jeton CSRF). La CLI officielle agy et les écrans officiels de paramètres interrogent aussi le backend. Mais comme votre espace cloud web est isolé et n'héberge pas ce serveur local, aucun de ces mécanismes n'y est accessible automatiquement.
+> </pasted_content id="7c63">
+
+<!-- journal:turn -->
+
+**Claude** · 11:37
+
+Tu peux maintenant installer les deux agents d'un coup avec `install.mjs --target both`. Pour cela, `/journal init` te demande d'abord quel(s) agent(s) tu utilises. Les 106 tests passent et rien n'est commité.
+
+**Ce que fait `--target both` :**
+- Il installe la partie Claude Code (`.claude/`, `CLAUDE.md`, réglages et copie pour le web) et la partie Antigravity (`.agents/`, `AGENTS.md`).
+- Les deux agents écrivent dans le même dossier de journaux. Le hook git est commun, et `.gitignore` / `.gitattributes` ont un bloc par agent.
+- Les options comme `--dir`, `--project` ou `--verbosity` sont écrites dans les deux configs, donc elles restent alignées.
+- `--check` vérifie les deux côtés, et `--uninstall` retire les deux.
+
+**Correctif au passage** : le hook git d'Antigravity (`.agents/journal-git-hook.mjs`) lit maintenant la config de `.claude/` quand `.agents/` n'en a pas, comme le font déjà les hooks d'Antigravity. Sans ça, les trailers `Journal:` pouvaient pointer vers le mauvais dossier si `dir` n'était pas celui par défaut.
+
+**Tests** : deux ajoutés. L'un installe puis désinstalle les deux agents d'un coup. L'autre fait un vrai commit qui ajoute bien le trailer quand seule la config `.claude/` existe.
+
+**Antigravity web (ton texte)** : c'est cohérent avec ce qui est en place. Sur le web, on n'enregistre que le modèle et l'effort (tirés de `modelName`), puisqu'aucun quota n'y est accessible. J'ai précisé ce point dans le README.
+
+**Doc** : README et SKILL.md mis à jour.
+
+Sur ce repo, un essai à blanc de `--target both` ajouterait `.agents/journal-git-hook.mjs` et la section Journal dans `AGENTS.md`. Il mettrait aussi à jour `.claude/journal-git-hook.mjs`, `.gitignore` et `.gitattributes`. Je le lance pour de vrai ?
+
+Pense aussi à la version : elle est en 1.5.1. Si la 1.5.1 est déjà poussée, il faudra passer en 1.5.2 pour que la mise à jour soit livrée.
+
+<!-- journal:reply -->

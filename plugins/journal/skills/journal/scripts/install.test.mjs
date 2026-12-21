@@ -128,3 +128,44 @@ describe('install.mjs --statusline', () => {
 		}
 	});
 });
+
+describe('install.mjs --target both', () => {
+	it('sets up Claude Code and Antigravity in one run, and removes both', () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-both-target-'));
+		try {
+			execFileSync('git', ['init', '-q'], { cwd: tmp });
+			const run = (/** @type {string[]} */ ...a) => execFileSync(process.execPath, [INSTALL, '--quiet', '--target', 'both', ...a], { cwd: tmp, env: { ...process.env, CLAUDE_CONFIG_DIR: tmp } });
+			run('--dir', 'notes/journal');
+			const has = (/** @type {string} */ p) => fs.existsSync(path.join(tmp, p));
+			for (const p of ['.claude/journal-git-hook.mjs', '.agents/journal-git-hook.mjs', 'CLAUDE.md', 'AGENTS.md', '.claude/settings.json', '.githooks/prepare-commit-msg']) assert.ok(has(p), p);
+			for (const d of ['.claude', '.agents']) assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, d, 'journal.config.json'), 'utf8')).dir, 'notes/journal', `${d} config aligned`);
+			const ignore = fs.readFileSync(path.join(tmp, '.gitignore'), 'utf8');
+			assert.match(ignore, /# journal-skill:claude:start/);
+			assert.match(ignore, /# journal-skill:antigravity:start/);
+			run('--uninstall');
+			for (const p of ['.claude/journal-git-hook.mjs', '.agents/journal-git-hook.mjs', '.githooks/prepare-commit-msg']) assert.ok(!has(p), p);
+		} finally {
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it("the .agents git hook falls back to .claude's config, like the Antigravity hooks", () => {
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-hook-fallback-'));
+		try {
+			const git = (/** @type {string[]} */ ...a) => execFileSync('git', a, { cwd: tmp, encoding: 'utf8' });
+			git('init', '-q');
+			git('config', 'user.email', 't@t');
+			git('config', 'user.name', 't');
+			execFileSync(process.execPath, [INSTALL, '--quiet', '--dir', 'notes/journal'], { cwd: tmp, env: { ...process.env, CLAUDE_CONFIG_DIR: tmp } });
+			execFileSync(process.execPath, [INSTALL, '--quiet', '--target', 'antigravity'], { cwd: tmp, env: { ...process.env, CLAUDE_CONFIG_DIR: tmp } });
+			fs.rmSync(path.join(tmp, '.claude', 'journal-git-hook.mjs'));
+			fs.mkdirSync(path.join(tmp, 'notes', 'journal'), { recursive: true });
+			fs.writeFileSync(path.join(tmp, 'notes', 'journal', '2026-01-01--001-x.md'), 'x\n');
+			git('add', '-A');
+			git('commit', '-qm', 'feat: x');
+			assert.match(git('log', '-1', '--format=%B'), /Journal: notes\/journal\/2026-01-01--001-x\.md/);
+		} finally {
+			fs.rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+});
