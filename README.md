@@ -94,16 +94,13 @@ cd c:\path\to\project; claude plugin uninstall journal@ai-dev-skills --scope pro
 
 Leftover project installs keep an old version pinned in that project, even after the user-scope one is updated. `installed_plugins.json` in `~/.claude/plugins/` lists every install with its `scope`, `projectPath` and `version`. If the uninstall removes `"journal@ai-dev-skills": true` from the project's `.claude/settings.json`, you can put it back: it only enables the user-scope plugin for the team. Open a new session afterwards.
 
-**Forcing an update** to the latest published version:
+**Forcing an update** to the latest published version, always with `--scope user`:
 
-from project
-```
-claude plugin update journal@ai-dev-skills
-
-from user scope
 ```
 claude plugin update journal@ai-dev-skills --scope user
 ```
+
+Don't run `claude plugin update` without `--scope user` from inside a project. It can add a project-scope install next to the user one, which then stays pinned in that project. `install.mjs --check` (and `/journal init`) flags it, with the uninstall command.
 
 Then open a new session: a running one keeps the hooks of the version it started with.
 

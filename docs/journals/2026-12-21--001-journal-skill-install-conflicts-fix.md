@@ -426,3 +426,126 @@ node <plugin>/skills/journal/scripts/install.mjs --target both
 **Ensuite :** pousse, puis `claude plugin update journal@ai-dev-skills --scope user`, et ouvre une nouvelle session.
 
 <!-- journal:reply -->
+
+--------------------------------------------
+
+> i did the update on ai-agents but :
+>
+> <pasted_content id="7c63">
+> Journal init is applied in c:\www\rd\ai-agents, but the install check still fails on one item.
+>
+> Blocking: the journal plugin is also installed at project scope (c:\www\rd\ai-agents, 1.5.2), which shadows the user-scope install. I didn't run the fix because it changes your plugin install. Run this yourself, then check that .claude/settings.json still enables the plugin:
+>
+>
+> claude plugin uninstall journal@ai-dev-skills --scope project
+> Applied with defaults, since you gave no options:
+>
+> Agents: both Claude Code and Antigravity (--target both).
+> Journals dir: docs/journals, no shared folder.
+> Verbosity: final locally, text+tools on Claude Code web.
+> Files written or updated:
+>
+> .claude/journal.config.json, .claude/journal-git-hook.mjs, .claude/journal-runtime/*, and the plugin-enabled entry in .claude/settings.json.
+> .agents/journal.config.json, .agents/journal-git-hook.mjs, and a Journal section in AGENTS.md.
+> CLAUDE.md Journal section, .gitattributes, .gitignore, .githooks/prepare-commit-msg, and the prepare script in package.json.
+> docs/journals/README.md.
+> Several of these files (.gitattributes, .gitignore, package.json, .claude/settings.json) were already modified in your git status at session start. I did not stage or commit anything.
+>
+> Next steps:
+>
+> Uninstall the project-scope plugin (command above), then re-run install.mjs --target both --check.
+> Check the plugin is enabled with /plugin, and Settings › Plugins for Antigravity.
+> Start a new session. Hooks load at session start, so this one won't journal.
+> Still open: the Windows Defender exclusion tip (Add-MpPreference -ExclusionPath 'C:\www\rd\ai-agents'). Run it yourself in an admin PowerShell only if you want it.
+> </pasted_content id="7c63">
+
+<!-- journal:turn -->
+
+**Claude** · 11:46
+
+La 1.5.2 a fait ce qu'il fallait (les deux agents par défaut, et `--check` a repéré le doublon). Mais je pense que cette installation projet n'est pas un reste : elle se recrée sans doute toute seule.
+
+**Les indices :**
+
+| Projet | Installation au niveau projet créée à | Session ouverte dans ce projet à |
+|---|---|---|
+| `c:\www\rd\ai-dev-skills` | 09:06:25 | 09:07:57 (cette session) |
+| `c:\www\rd\ai-agents` | 10:44:44 | 10:45:05 |
+
+Dans les deux cas, une installation projet est apparue quelques secondes avant l'ouverture d'une session VS Code dans ce projet. Le `c:` minuscule correspond aussi à VS Code. Les deux projets déclarent le marketplace et `"journal@ai-dev-skills": true` dans `.claude/settings.json`, une déclaration que `/journal init` ajoute.
+
+**Hypothèse (non vérifiée) :** à l'ouverture d'une session dans un projet qui déclare un plugin dans ses réglages, Claude Code installe ce plugin au niveau projet. Si c'est le cas, chaque `uninstall --scope project` serait annulé à la session suivante. Il y a une autre explication possible : un `claude plugin update` lancé sans `--scope` depuis `ai-agents`. Le README propose cette variante « from project » ([README.md:98-101](README.md#L98-L101)).
+
+**Test pour trancher (2 minutes) :**
+1. Dans `c:\www\rd\ai-agents` : `claude plugin uninstall journal@ai-dev-skills --scope project`
+2. Ouvre une nouvelle session VS Code dans ce projet, sans rien lancer d'autre.
+3. Regarde `/plugin` : l'entrée « installed elsewhere » ou « project » est-elle revenue ?
+
+**Selon le résultat :**
+- **Elle ne revient pas** : c'était la commande d'update. Je retire la variante « from project » du README, pour ne garder que `--scope user`.
+- **Elle revient** : c'est la déclaration dans `.claude/settings.json` qui la provoque. Le web, lui, journalise grâce aux hooks `CLAUDE_CODE_REMOTE` et à la copie `.claude/journal-runtime/` ; selon un commentaire du code, les sessions web n'installent pas les plugins déclarés par le repo. Je vérifierai d'abord ce que perdrait le web si on retire cette déclaration. Si rien, je fais en sorte que `/journal init` ne l'écrive plus et que `--check` cesse de l'exiger. Sinon, on garde la déclaration et `--check` ne signale le doublon que quand les versions divergent.
+
+En attendant, ce doublon ne pose pas de problème dans `ai-agents` : les deux installations sont en 1.5.2.
+
+<!-- journal:reply -->
+
+--------------------------------------------
+
+> elle n'est pas revenue
+
+<!-- journal:turn -->
+
+**Claude** · 11:48
+
+Puisque l'installation projet n'est pas revenue, ce n'est pas la session qui la crée : c'est la commande `claude plugin update` lancée sans `--scope user` depuis `ai-agents`, la variante « from project » du README. La déclaration dans `.claude/settings.json` n'y est pour rien, on la garde.
+
+**Corrigé :**
+- **[README.md](README.md#L96-L102)** : la variante « from project » est retirée. Il ne reste que `claude plugin update journal@ai-dev-skills --scope user`, avec un avertissement : sans `--scope user`, lancée depuis un projet, la commande peut ajouter une installation projet qui reste ensuite bloquée sur sa version.
+- **[SKILL.md](plugins/journal/skills/journal/SKILL.md#L48)** : même consigne à l'étape « après une mise à jour du plugin » de `/journal init`.
+
+L'avertissement de `install.mjs --check` (et `/journal init`) reste en place pour repérer ce cas s'il revient.
+
+Il ne reste rien à faire dans `ai-agents` : relance juste `install.mjs --target both --check` pour confirmer que tout est au vert.
+
+Je n'ai pas changé la version : il n'y a que de la doc. Rien n'est commité.
+
+<!-- journal:reply -->
+
+--------------------------------------------
+
+> mais cela marchera quand meme en version cloud ? sans scope project ?
+
+<!-- journal:turn -->
+
+**Claude** · 11:49
+
+Oui, le cloud continue de marcher sans installation projet. Ce qui le fait fonctionner, c'est ce qui est commité dans le repo, pas les installations enregistrées sur ta machine.
+
+**Pourquoi les deux sont indépendants :**
+- **Installation user ou projet** : elle est enregistrée dans `~/.claude/plugins/installed_plugins.json`, sur ton PC uniquement. Une session web tourne dans une VM neuve qui ne voit jamais ce fichier, donc qu'il y ait une installation projet ou non ne change rien pour le cloud.
+- **Ce que le cloud utilise** : le contenu commité du repo, que `/journal init` écrit :
+  1. **Hooks `CLAUDE_CODE_REMOTE`** dans `.claude/settings.json` : ils ne se déclenchent que sur le web et lancent `node .claude/journal-runtime/journal.mjs`. C'est ce qui journalise réellement dans le cloud.
+  2. **`.claude/journal-runtime/`** : la copie du code du plugin que ces hooks exécutent.
+  3. **`enabledPlugins` et `extraKnownMarketplaces`** dans `.claude/settings.json` : c'est seulement une déclaration. Ce n'est pas une installation projet, et l'uninstall de tout à l'heure n'y a pas touché (sinon `--check` l'aurait signalé).
+
+**Les conditions à respecter :**
+- Committer `.claude/settings.json` et `.claude/journal-runtime/`.
+- Après chaque mise à jour du plugin, relancer `/journal init` ou `install.mjs --target both` dans le projet pour rafraîchir la copie, puis la committer. `--check` signale une copie périmée.
+
+**Un point à vérifier :** je ne sais pas si la commande `/journal` (synthèse, renommage…) est disponible dans une session web. La journalisation automatique, elle, passe par les hooks et ne dépend pas de cette commande. Le plus simple pour vérifier est de taper `/journal status` dans une session web.
+
+<!-- journal:reply -->
+
+--------------------------------------------
+
+> met à jour en 1.5.3
+
+<!-- journal:turn -->
+
+**Claude** · 11:51
+
+J'ai passé le plugin journal de 1.5.2 à 1.5.3 dans [.claude-plugin/marketplace.json](.claude-plugin/marketplace.json) et [plugins/journal/.claude-plugin/plugin.json](plugins/journal/.claude-plugin/plugin.json). Le plugin presets reste en 0.2.0, et rien n'est commité.
+
+Une fois poussé, mets à jour avec `claude plugin update journal@ai-dev-skills --scope user`, puis ouvre une nouvelle session.
+
+<!-- journal:reply -->
