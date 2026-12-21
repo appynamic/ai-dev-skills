@@ -402,7 +402,13 @@ describe('plugin install scope', () => {
 
 	it('says nothing when the install file is unreadable, or the plugin is user-scoped', () => {
 		assert.deepEqual(lib.pluginInstallProblems(null, 'C:/www/app', 'win32'), []);
-		assert.deepEqual(lib.pluginInstallProblems(inst(at('C:\\www\\app'), { scope: 'user' }), 'C:/www/app', 'win32'), []);
+		assert.deepEqual(lib.pluginInstallProblems(inst({ scope: 'user' }, at('C:\\www\\other')), 'C:/www/app', 'win32'), []);
+	});
+
+	it('flags a leftover project-scope install that pins an old version next to the user-scope one', () => {
+		const user = { scope: 'user', version: '1.5.0' };
+		const [p] = lib.pluginInstallProblems(inst(user, { ...at('c:\\www\\app'), version: '1.3.9' }), 'C:/www/app', 'win32');
+		assert.match(p, /project scope here: c:\\www\\app \(1\.3\.9\), pinned while the user-scope one is 1\.5\.0.*uninstall journal@ai-dev-skills --scope project/);
 	});
 
 	it('flags a missing install, or one made for another project', () => {

@@ -988,9 +988,16 @@ export function pluginInstallProblems(installed, root, platform) {
 		.flatMap(([, list]) => (Array.isArray(list) ? list : []));
 	const fix = 'claude plugin install journal@ai-dev-skills --scope user';
 	if (!entries.length) return [`journal plugin not installed → ${fix}`];
-	if (entries.some((e) => e.scope === 'user')) return [];
 	const here = samePath(root, platform);
 	const mine = entries.filter((e) => e.scope !== 'user' && samePath(e.projectPath ?? '', platform) === here);
+	const user = entries.find((e) => e.scope === 'user');
+	if (user) {
+		// A leftover project-scope install wins in its project and stays pinned to its version:
+		// updating the user-scope plugin no longer reaches this project.
+		if (!mine.length) return [];
+		const list = mine.map((e) => `${e.projectPath} (${e.version ?? '?'})`).join(', ');
+		return [`journal plugin also installed at project scope here: ${list}, pinned while the user-scope one is ${user.version ?? '?'} → in this project, once per path casing: claude plugin uninstall journal@ai-dev-skills --scope project (then check that .claude/settings.json still enables it)`];
+	}
 	if (!mine.length) return [`journal plugin installed for other projects only (${entries.map((e) => e.projectPath ?? e.scope).join(', ')}) → ${fix}`];
 	if (platform === 'win32') return [`journal plugin installed at project scope only (${mine.map((e) => e.projectPath).join(', ')}): Claude Code matches the path case-sensitively, so a session opened with the other drive-letter case (terminal "C:" vs VS Code "c:") won't load it → ${fix}`];
 	return [];

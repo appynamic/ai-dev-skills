@@ -240,3 +240,98 @@ Si l'extension VS Code n'exécute pas la status line, le journal y affichera qua
 Pour revenir en arrière : `node plugins/journal/skills/journal/scripts/install.mjs --statusline --uninstall`.
 
 <!-- journal:reply -->
+
+--------------------------------------------
+
+> pourquoi j'ai des versions qui différe ?
+
+<!-- journal:turn -->
+
+**Claude** · 11:26
+
+Tu as trois installations du plugin journal, une par portée (scope). Les deux anciennes sont des installations au niveau projet qui bloquent une vieille version :
+
+| Version | Scope | Projet (`projectPath`) |
+|---|---|---|
+| **1.5.0** | user | tous tes projets (mise à jour aujourd'hui à 10:22) |
+| 1.3.9 | project | `c:\www\rd\ai-dev-skills` (installée aujourd'hui à 09:06, depuis VS Code vu le `c:` minuscule) |
+| 1.3.8 | project | `C:\www\appy\game_platformer_extended` |
+
+**Pourquoi les versions diffèrent** : une installation projet reste figée sur sa version. Mettre à jour la version user ne la touche pas. C'est le piège décrit dans [README.md:86-98](README.md#L86-L98).
+
+**Conséquence ici** : dans ce repo, c'est probablement la 1.3.9 qui fait tourner les hooks. Ça colle avec ce qu'on a vu : les hooks de cette session venaient du cache 1.3.9. Donc ni le correctif des notifications ni les lignes `⚙` ne sont actifs ici tant que cette installation existe.
+
+**Correctif** : retirer les deux installations projet et garder la version user.
+```powershell
+cd c:\www\rd\ai-dev-skills; claude plugin uninstall journal@ai-dev-skills --scope project
+cd C:\www\appy\game_platformer_extended; claude plugin uninstall journal@ai-dev-skills --scope project
+```
+Ensuite, ouvre une nouvelle session. Si l'uninstall retire `"journal@ai-dev-skills": true` de `.claude/settings.json`, il faut le remettre, car c'est ce qui active le plugin sur Claude Code web.
+
+Au passage, `install.mjs --check` est passé au vert sans signaler ce doublon : il ne vérifie que la casse du chemin, pas les installations projet restées sur une vieille version. Je peux lui ajouter cet avertissement.
+
+Je lance les deux uninstall, je vérifie `.claude/settings.json` et j'ajoute l'avertissement à `--check` ?
+
+<!-- journal:reply -->
+
+--------------------------------------------
+
+> j'ai supprimé avec uninstall les deux, vérfie et ajoute l'avertissement
+
+<!-- journal:turn -->
+
+**Claude** · 11:28 · _(tour interrompu)_
+
+Les tests passent (104). Je relance l'install pour remettre `enabledPlugins` et resynchroniser la copie runtime web, puis `--check`.
+
+<!-- journal:reply -->
+
+--------------------------------------------
+
+> faut il refaire un journal init propre dans chaque projet (pour utilise celui du scope user avec usage ) ?
+
+<!-- journal:turn -->
+
+**Claude** · 11:28
+
+Non, pas besoin d'un `/journal init` complet dans chaque projet pour l'usage en local. Je le conseille quand même dans les projets que tu ouvres aussi sur Claude Code web, et en premier dans `game_platformer_extended`.
+
+**Ce qui marche sans rien faire, en local (terminal ou VS Code) :**
+- Les hooks viennent du plugin installé au niveau user (1.5.0), dans tous les projets.
+- La ligne `⚙` est active par défaut (option `usage`).
+- Les quotas viennent de la status line, installée une fois pour toute la machine.
+- Le hook git se réécrit tout seul au début de chaque session Claude Code, déjà au nouveau format commun aux deux agents.
+
+**Ce que seul `/journal init` met à jour, projet par projet :**
+
+| Élément | Si on ne fait rien |
+|---|---|
+| `.claude/journal-runtime/` (la copie utilisée par Claude Code web) | Le web garde l'ancien code : ni ligne `⚙`, ni correctif des notifications d'agent. |
+| `enabledPlugins` dans `.claude/settings.json` | Si l'uninstall projet l'a retiré, le web ne journalise plus du tout. |
+| Blocs `.gitignore` / `.gitattributes` séparés par agent | L'ancien bloc commun continue de marcher. Il n'est converti qu'au prochain init. |
+
+Commence par `C:\www\appy\game_platformer_extended`. Son uninstall a sûrement vidé `enabledPlugins`, comme ici. Lance `/journal init`, puis `install.mjs --check` : la commande est idempotente et ne touche jamais aux journaux. Les autres projets, tu les mets à jour quand tu y repasses, surtout s'ils servent sur le web.
+
+**Ce repo est déjà fait :**
+- **Installations** : vérifié, il ne reste que l'installation user en 1.5.0.
+- **`.claude/settings.json`** : `enabledPlugins` remis (l'uninstall l'avait vidé), et la copie web resynchronisée. `--check` passe.
+- **Nouvel avertissement** :
+  - **Contenu** : `install.mjs --check` (et donc `/journal init`) signale maintenant une installation projet restée à côté de l'installation user. Il donne la version bloquée et la commande uninstall.
+  - **Test** : ajouté, et les 104 tests passent.
+- **Commit** : rien n'est commité.
+
+<!-- journal:reply -->
+
+--------------------------------------------
+
+> change la version en 1.5.1
+
+<!-- journal:turn -->
+
+**Claude** · 11:33
+
+J'ai passé le plugin journal de 1.5.0 à 1.5.1 dans [.claude-plugin/marketplace.json](.claude-plugin/marketplace.json) et [plugins/journal/.claude-plugin/plugin.json](plugins/journal/.claude-plugin/plugin.json). Le plugin presets reste en 0.2.0. Rien n'est commité.
+
+Une fois que tu auras poussé, mets à jour le plugin installé au niveau user (toujours en 1.5.0), puis ouvre une nouvelle session : c'est seulement là que l'avertissement de `--check` sera actif.
+
+<!-- journal:reply -->
