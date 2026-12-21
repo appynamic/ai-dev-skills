@@ -6,6 +6,7 @@
 // wire up by itself:
 //   node install.mjs [--target claude|antigravity] [--dry-run] [--check] [--uninstall] [--hooks-only]
 //          [--dir <path>] [--project <name>] [--verbosity <final|text|text+tools>] [--verbosity-web <…>]
+//   node install.mjs --statusline [--uninstall]   (user level, Claude Code: quotas for the usage lines)
 // --target antigravity keeps the config in .agents/ and the agent instructions in AGENTS.md (the
 // Antigravity plugin loads its hooks from plugins/journal/hooks.json, as Claude Code does from hooks/).
 // A `--dir` outside the repo (network share, Google Drive…) goes to the git-ignored
@@ -460,6 +461,55 @@ function cloudRuntimeProblems(root) {
 	return problems;
 }
 
+// ─── status line (user level) ─────────────────────────────────────────────────
+
+function claudeUserDir() {
+	return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+}
+
+/**
+ * Claude Code hooks never receive the subscription quotas; the status line input does
+ * (`rate_limits`). Installs templates/journal-statusline.mjs in the user's Claude config dir and
+ * points `statusLine` at it — user level, since quotas are per account, not per project. A status
+ * line already configured is kept: its command goes to journal-statusline.json and still renders.
+ * @param {Opts & { uninstall?: boolean }} opts
+ */
+function installStatusline(opts) {
+	const dir = claudeUserDir();
+	const script = path.join(dir, 'journal-statusline.mjs');
+	const chainFile = path.join(dir, 'journal-statusline.json');
+	const settingsFile = path.join(dir, 'settings.json');
+	const prev = read(settingsFile);
+	let settings;
+	try {
+		settings = JSON.parse(prev ?? '{}');
+	} catch {
+		return log(opts, `  ⚠ ${settingsFile} is not valid JSON: status line left as is`);
+	}
+	const indent = prev?.match(/^\{\r?\n([ \t]+)/)?.[1] ?? '  ';
+	const current = settings.statusLine;
+	const ours = typeof current?.command === 'string' && current.command.includes('journal-statusline.mjs');
+	if (opts.uninstall) {
+		if (ours) {
+			const chain = readJson(chainFile).chain;
+			if (typeof chain === 'string' && chain) settings.statusLine = { ...current, command: chain };
+			else delete settings.statusLine;
+			apply(settingsFile, `${JSON.stringify(settings, null, indent)}\n`, opts, `${settingsFile} (statusLine)`);
+		}
+		for (const f of [script, chainFile, path.join(dir, 'journal-usage.json')]) {
+			if (read(f) === null) continue;
+			log(opts, `  - ${f}${opts.dryRun ? ' (dry-run)' : ''}`);
+			if (!opts.dryRun) fs.rmSync(f);
+		}
+		return;
+	}
+	apply(script, read(path.join(TEMPLATES, 'journal-statusline.mjs')) ?? '', opts, script);
+	if (ours) return log(opts, `  = ${settingsFile} (statusLine)`);
+	if (typeof current?.command === 'string' && current.command.trim()) apply(chainFile, `${JSON.stringify({ chain: current.command }, null, '\t')}\n`, opts, `${chainFile} (previous status line, still rendered)`);
+	settings.statusLine = { ...(current ?? {}), type: 'command', command: `node "${script.split(path.sep).join('/')}"` };
+	apply(settingsFile, `${JSON.stringify(settings, null, indent)}\n`, opts, `${settingsFile} (statusLine)`);
+}
+
 // ─── check ────────────────────────────────────────────────────────────────────
 
 /** @param {string} root @param {JournalDir} jd @param {Target} t */
@@ -543,7 +593,7 @@ function parseArgs(argv) {
 	for (const v of [verbosity, verbosityWeb]) if (v && !levels.includes(v)) throw new Error(`invalid verbosity: ${v} (${levels.join(' | ')})`);
 	const target = TARGETS[val('--target') ?? 'claude'];
 	if (!target) throw new Error(`invalid target: ${val('--target')} (${Object.keys(TARGETS).join(' | ')})`);
-	return { target, dryRun: argv.includes('--dry-run'), check: argv.includes('--check'), uninstall: argv.includes('--uninstall'), hooksOnly: argv.includes('--hooks-only'), quiet: argv.includes('--quiet'), dir: val('--dir'), project: val('--project'), verbosity, verbosityWeb };
+	return { target, dryRun: argv.includes('--dry-run'), check: argv.includes('--check'), uninstall: argv.includes('--uninstall'), hooksOnly: argv.includes('--hooks-only'), statusline: argv.includes('--statusline'), quiet: argv.includes('--quiet'), dir: val('--dir'), project: val('--project'), verbosity, verbosityWeb };
 }
 
 function main() {
@@ -551,6 +601,10 @@ function main() {
 	const root = tryGit(process.cwd(), ['rev-parse', '--show-toplevel']) ?? process.cwd();
 	const t = opts.target;
 	if (opts.hooksOnly) return installGitHook(root, { quiet: true, configDir: t.configDir });
+	if (opts.statusline) {
+		log(opts, `${opts.uninstall ? 'Removing' : 'Setting up'} the journal status line (Claude Code quotas)${opts.dryRun ? ' (dry-run)' : ''}`);
+		return installStatusline(opts);
+	}
 	const cfg = effectiveConfig(root, t);
 	const jd = resolveJournalDir(root, { dir: opts.dir ?? cfg.dir, project: opts.project ?? cfg.project }, os.homedir());
 	if (opts.check) {

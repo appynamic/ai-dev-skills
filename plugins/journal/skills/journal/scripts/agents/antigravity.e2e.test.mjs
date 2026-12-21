@@ -40,7 +40,7 @@ function relocate(v) {
 /** @param {string} event @param {Record<string, unknown>} extra @param {number} [maxStep] transcript as Antigravity had it */
 function hook(event, extra = {}, maxStep = Infinity) {
 	fs.writeFileSync(transcript, `${steps.filter((s) => s.step_index <= maxStep).map((s) => JSON.stringify(s)).join('\n')}\n`);
-	const input = { conversationId: CONV, workspacePaths: [root.split(path.sep).join('/')], transcriptPath: transcript, artifactDirectoryPath: brain, modelName: 'test', ...extra };
+	const input = { conversationId: CONV, workspacePaths: [root.split(path.sep).join('/')], transcriptPath: transcript, artifactDirectoryPath: brain, modelName: 'gemini-3.8-flash-low', ...extra };
 	const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^CLAUDE|^ANTIGRAVITY/.test(k)));
 	// Like Antigravity: cwd is the dir holding hooks.json (here: not the workspace).
 	const r = spawnSync(process.execPath, [JOURNAL, event, '--agent', 'antigravity'], { input: JSON.stringify(input), cwd: os.tmpdir(), env, encoding: 'utf8' });
@@ -85,7 +85,7 @@ describe('antigravity: hooks end to end', () => {
 		hook('prompt', { invocationNum: 0, initialNumSteps: 1 }, 0);
 		const [name] = journalFiles();
 		assert.match(name, /--001-brouillon-8a86ee2a\.md$/);
-		assert.match(readJournal(name), /> liste les fichiers du dossier\n\n<!-- journal:turn -->\n$/);
+		assert.match(readJournal(name), /> liste les fichiers du dossier\n\n_⚙ gemini-3.8-flash · low_\n\n<!-- journal:turn -->\n$/);
 		hook('stop', { executionNum: 0, terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, 3);
 		hook('stop', { executionNum: 0, terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, 3);
 		const content = readJournal(name);

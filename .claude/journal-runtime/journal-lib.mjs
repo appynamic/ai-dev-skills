@@ -17,6 +17,7 @@ export const VERBOSITIES = ['final', 'text', 'text+tools'];
  * @property {boolean} enforceCommit
  * @property {{ default?: Verbosity, web?: Verbosity } | Verbosity} [verbosity]
  * @property {string[]} [redact]
+ * @property {boolean} [usage] model · effort · quotas line at each prompt and reply (default true; quotas need `install.mjs --statusline`)
  * @property {boolean | string} [autoTitle] names a draft after its first reply: true = `claude -p` (Haiku), a string = a custom command (prompt on stdin, title on stdout), false = off
  */
 
@@ -36,8 +37,8 @@ export function autoTitleSpawnOptions() {
 }
 
 export const LABELS = {
-	fr: { claude: 'Claude', asks: 'Claude demande', options: 'Options', choice: 'choix', note: 'note', free: 'libre', noAnswer: 'sans réponse', files: 'fichiers', interrupted: 'tour interrompu', plan: 'Plan', sessions: 'Sessions', session: 'Session', none: '—', planValidated: 'Plan validé', draft: 'Brouillon', journal: 'Journal', file: 'Fichier', change: 'Changement', image: 'image jointe', status: { A: 'nouveau', M: 'modifié', D: 'supprimé', R: 'renommé', C: 'copié', T: 'type modifié', U: 'en conflit' } },
-	en: { claude: 'Claude', asks: 'Claude asks', options: 'Options', choice: 'choice', note: 'note', free: 'free text', noAnswer: 'no answer', files: 'files', interrupted: 'interrupted turn', plan: 'Plan', sessions: 'Sessions', session: 'Session', none: '—', planValidated: 'Plan approved', draft: 'Draft', journal: 'Journal', file: 'File', change: 'Change', image: 'attached image', status: { A: 'added', M: 'modified', D: 'deleted', R: 'renamed', C: 'copied', T: 'type changed', U: 'conflicted' } },
+	fr: { claude: 'Claude', asks: 'Claude demande', options: 'Options', choice: 'choix', note: 'note', free: 'libre', noAnswer: 'sans réponse', files: 'fichiers', interrupted: 'tour interrompu', plan: 'Plan', sessions: 'Sessions', session: 'Session', none: '—', planValidated: 'Plan validé', draft: 'Brouillon', journal: 'Journal', file: 'Fichier', change: 'Changement', image: 'image jointe', usageStart: 'début', usageEnd: 'fin', fiveHour: '5h', weekly: 'hebdo', used: 'utilisé', remaining: 'restant', status: { A: 'nouveau', M: 'modifié', D: 'supprimé', R: 'renommé', C: 'copié', T: 'type modifié', U: 'en conflit' } },
+	en: { claude: 'Claude', asks: 'Claude asks', options: 'Options', choice: 'choice', note: 'note', free: 'free text', noAnswer: 'no answer', files: 'files', interrupted: 'interrupted turn', plan: 'Plan', sessions: 'Sessions', session: 'Session', none: '—', planValidated: 'Plan approved', draft: 'Draft', journal: 'Journal', file: 'File', change: 'Change', image: 'attached image', usageStart: 'start', usageEnd: 'end', fiveHour: '5h', weekly: 'weekly', used: 'used', remaining: 'remaining', status: { A: 'added', M: 'modified', D: 'deleted', R: 'renamed', C: 'copied', T: 'type changed', U: 'conflicted' } },
 };
 
 /** @param {string | undefined} locale */
@@ -457,8 +458,81 @@ export function needsSeparator(content) {
 }
 
 /** @param {string} prompt @param {boolean} separator */
-export function renderPrompt(prompt, separator) {
-	return `${separator ? `${SEPARATOR}\n\n` : ''}${quotePrompt(escapeMarkers(prompt))}\n\n${TURN_MARKER}`;
+export function renderPrompt(prompt, separator, usage = '') {
+	return `${separator ? `${SEPARATOR}\n\n` : ''}${quotePrompt(escapeMarkers(prompt))}\n\n${usage ? `${usage}\n\n` : ''}${TURN_MARKER}`;
+}
+
+// ─── Model / effort / quota usage ─────────────────────────────────────────────
+
+/**
+ * Quota windows as each agent reports them: Claude Code counts what is USED (0 % → 100 %),
+ * Antigravity what REMAINS (100 % → 0 %). Kept as is, the line says which.
+ * @typedef {{ fiveHour?: number, weekly?: number, kind: 'used' | 'remaining' }} Usage
+ */
+
+const EFFORT_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/;
+
+/**
+ * Antigravity's `modelName` carries the effort as a suffix: `gemini-3.8-flash-low`.
+ * @param {string | undefined} name @returns {{ model?: string, effort?: string }}
+ */
+export function parseAgyModel(name) {
+	const n = String(name ?? '').trim();
+	if (!n) return {};
+	const m = n.match(EFFORT_RE);
+	return m ? { model: m[1], effort: m[2] } : { model: n };
+}
+
+/**
+ * Models (main thread, in order of first use) and the last effort of a Claude Code turn.
+ * @param {any[]} turn @returns {{ models: string[], effort?: string }}
+ */
+export function turnModels(turn) {
+	/** @type {string[]} */
+	const models = [];
+	/** @type {string | undefined} */
+	let effort;
+	for (const e of turn) {
+		if (e?.type !== 'assistant' || e.isSidechain) continue;
+		const m = e.message?.model;
+		if (m && m !== '<synthetic>' && !models.includes(m)) models.push(m);
+		if (e.effort) effort = e.effort;
+	}
+	return { models, effort };
+}
+
+/**
+ * Claude Code status line `rate_limits` (as saved by journal-statusline.mjs) → used %. A window
+ * whose `resets_at` is past has restarted at 0 %.
+ * @param {any} rateLimits @param {number} [now] epoch ms @returns {Usage | undefined}
+ */
+export function usageFromRateLimits(rateLimits, now = Date.now()) {
+	if (!rateLimits || typeof rateLimits !== 'object') return undefined;
+	/** @param {any} w */
+	const pct = (w) => {
+		if (!w || typeof w.used_percentage !== 'number') return undefined;
+		return typeof w.resets_at === 'number' && w.resets_at * 1000 <= now ? 0 : w.used_percentage;
+	};
+	const fiveHour = pct(rateLimits.five_hour);
+	const weekly = pct(rateLimits.seven_day);
+	return fiveHour === undefined && weekly === undefined ? undefined : { fiveHour, weekly, kind: 'used' };
+}
+
+/**
+ * `_⚙ claude-opus-5-5 · high · début : 2 % 5h / 1 % hebdo (utilisé)_` — '' when nothing is known.
+ * @param {{ phase: 'start' | 'end', models?: string[], effort?: string, usage?: Usage }} o @param {typeof LABELS.fr} labels
+ */
+export function renderUsageLine(o, labels) {
+	const parts = [];
+	const models = (o.models ?? []).filter(Boolean);
+	if (models.length) parts.push(models.join(' + '));
+	if (o.effort) parts.push(o.effort);
+	const u = o.usage;
+	if (u && (u.fiveHour !== undefined || u.weekly !== undefined)) {
+		const fmt = (/** @type {number | undefined} */ v) => (v === undefined ? '—' : `${Math.round(v)} %`);
+		parts.push(`${o.phase === 'start' ? labels.usageStart : labels.usageEnd} : ${fmt(u.fiveHour)} ${labels.fiveHour} / ${fmt(u.weekly)} ${labels.weekly} (${u.kind === 'used' ? labels.used : labels.remaining})`);
+	}
+	return parts.length ? `_⚙ ${escapeMarkers(parts.join(' · '))}_` : '';
 }
 
 /** @typedef {{ type: 'text', text: string } | { type: 'tools', tools: { name: string, count: number }[] }} AssistantBlock */
@@ -469,7 +543,7 @@ export function renderToolGroup(tools) {
 }
 
 /**
- * @param {{ time: string, blocks: AssistantBlock[], files: string[], interrupted?: boolean, labels: typeof LABELS.fr, speaker?: string }} o
+ * @param {{ time: string, blocks: AssistantBlock[], files: string[], interrupted?: boolean, labels: typeof LABELS.fr, speaker?: string, usage?: string }} o
  */
 export function renderReply(o) {
 	const body = o.blocks.map((b) => (b.type === 'text' ? demoteHeadings(escapeMarkers(normalizeText(b.text))) : renderToolGroup(b.tools))).filter(Boolean);
@@ -477,7 +551,7 @@ export function renderReply(o) {
 	const meta = [`**${o.speaker ?? o.labels.claude}** · ${o.time}`];
 	if (o.interrupted) meta.push(`_(${o.labels.interrupted})_`);
 	if (o.files.length) meta.push(`_${o.labels.files} : ${o.files.join(', ')}_`);
-	return [meta.join(' · '), '', ...body.flatMap((b) => [b, '']), REPLY_MARKER].join('\n');
+	return [meta.join(' · '), '', ...body.flatMap((b) => [b, '']), ...(o.usage ? [o.usage, ''] : []), REPLY_MARKER].join('\n');
 }
 
 // ─── AskUserQuestion ──────────────────────────────────────────────────────────
@@ -577,6 +651,27 @@ function promptIndexes(entries) {
 export function currentTurn(entries) {
 	const idx = promptIndexes(entries);
 	return idx.length ? entries.slice(idx.at(-1) + 1) : entries;
+}
+
+/**
+ * A turn the harness started on its own after the last real prompt (a background agent's
+ * `task-notification`…): no UserPromptSubmit fires for it, so no turn is open in the journal and
+ * its reply would be lost. Returns the entries after the last such trigger, or null when the
+ * latest activity belongs to a typed prompt.
+ * @param {any[]} entries
+ */
+export function continuationTurn(entries) {
+	const lastPrompt = promptIndexes(entries).at(-1) ?? -1;
+	for (let i = entries.length - 1; i > lastPrompt; i--) {
+		const e = entries[i];
+		if (e?.type !== 'user' || e.isSidechain || e.isMeta) continue;
+		const c = e.message?.content;
+		if (Array.isArray(c) && c.some((b) => b?.type === 'tool_result')) continue;
+		const kind = e.origin?.kind;
+		const text = typeof c === 'string' ? c : Array.isArray(c) ? c.map((b) => b?.text ?? '').join('') : '';
+		if ((kind && kind !== 'human') || /^\s*<task-notification>/.test(text)) return entries.slice(i + 1);
+	}
+	return null;
 }
 
 /**

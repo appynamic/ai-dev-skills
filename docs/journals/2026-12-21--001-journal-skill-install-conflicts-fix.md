@@ -162,3 +162,57 @@ Si par « synthèse » tu voulais dire la synthèse `/journal note` (résumé et
 J'attends tes conclusions sur les quotas.
 
 <!-- journal:reply -->
+
+--------------------------------------------
+
+> pour les quotas :
+> 1. on garde la convension de chaque agent
+> 2. android_webgpu_vulkan est le nom de machine environnement dans claude code web (cloud). Orchestrator est le nom du modele qui pilote dans gemini. Fais au mieux, cela sera une évolution si c'est trop compliqué
+> 3. a voir si cela existe facilement et ne consomme pas trop pour savoir les crédits/quota utilisé (via haiku ou autre)
+
+<!-- journal:turn -->
+
+**Claude** · 11:11 · _fichiers : plugins/journal/skills/journal/templates/journal-statusline.mjs_
+
+La ligne modèle · effort · quotas est en place pour Claude Code et Antigravity. Il reste une étape de ton côté pour avoir les quotas Claude : installer la status line (point 3). Les 103 tests passent et rien n'est commité.
+
+**Format dans le journal :**
+```
+> ton prompt
+
+_⚙ claude-opus-5-5 · high · début : 2 % 5h / 1 % hebdo (utilisé)_
+…
+**Claude** · 10:32
+…réponse…
+
+_⚙ claude-opus-5-5 + claude-fable-5-2 · high · fin : 9 % 5h / 2 % hebdo (utilisé)_
+```
+
+**1. Convention de chaque agent** : gardée. La ligne précise toujours « (utilisé) » ou « (restant) ».
+
+**2. Ce qui est capté, par agent :**
+- **Claude Code** :
+  - Le modèle et l'effort viennent du transcript de la réponse.
+  - Tous les modèles utilisés pendant le tour sont listés, donc Fable apparaît quand il sert.
+  - Le nom de l'environnement cloud (`android_webgpu_vulkan`) n'est pas capté : je n'ai pas trouvé de source documentée pour ce nom. Ce sera une évolution ; l'en-tête de session indique déjà `web`.
+- **Antigravity** :
+  - Le modèle qui pilote et son effort viennent de `modelName` (`gemini-3.8-flash-low` → `gemini-3.8-flash · low`).
+  - Ses quotas ne sont pas lus. Ils ne sont accessibles que par le serveur de langage local d'Antigravity, et Antigravity ne tourne pas ici pour tester. Ce sera une évolution.
+
+**3. Status line : oui, c'est facile, et ça ne consomme aucun token.**
+- **Pourquoi elle** : c'est la seule source documentée des quotas Claude ; les hooks ne les reçoivent pas.
+- **Ce que fait le script** : il est local, sans appel de modèle (ni Haiku) ni réseau, et prend quelques millisecondes par rafraîchissement. Il enregistre les quotas dans `~/.claude/journal-usage.json`, que les hooks lisent ensuite.
+- **Installation** : une fois par machine, avec `node plugins/journal/skills/journal/scripts/install.mjs --statusline`. `--uninstall` remet ta config d'avant.
+- **Status line existante** : si tu en as une, elle continue de s'afficher.
+- **Limite 1** : les chiffres de fin peuvent avoir une réponse de retard, parce que la status line se rafraîchit juste après le hook de fin. Le « début » du prompt suivant rattrape.
+- **Limite 2** : je n'ai pas pu vérifier si l'extension VS Code (et le web) exécute une status line. Si ce n'est pas le cas, la ligne n'affiche que le modèle et l'effort, plus les derniers quotas enregistrés par le CLI dans le terminal.
+
+**Autres changements :**
+- **Désactivation** : option `usage` dans la config (`false` pour couper la ligne).
+- **Documentation** : README et SKILL.md mis à jour.
+- **Copie runtime web** : resynchronisée.
+- **Version** : passée en 1.5.0, puisque la 1.4.0 est déjà commitée.
+
+J'installe la status line sur ta machine ? Ça modifie ton `~/.claude/settings.json` (réglages globaux), donc j'attends ton accord.
+
+<!-- journal:reply -->

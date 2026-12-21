@@ -199,7 +199,8 @@ The only things `/journal init` writes into your project are the two genuinely p
 	"enforceCommit": true,
 	"verbosity": { "default": "final", "web": "text+tools" },
 	"redact": [],
-	"autoTitle": true
+	"autoTitle": true,
+	"usage": true
 }
 ```
 
@@ -210,6 +211,10 @@ The only things `/journal init` writes into your project are the two genuinely p
 - `verbosity` — see below.
 - `redact` — extra regexes (as strings) to mask, on top of the built-in JWT/API-key/`password=`/private-key patterns.
 - `autoTitle` — after a draft's first reply, a background `claude -p --model haiku` call names it with a short English title from the exchange (one short Haiku call per session; needs the `claude` CLI on `PATH`, Antigravity included). A string replaces that command (prompt on stdin, title on stdout); `false` turns it off. The title stays provisional: an approved plan or `/journal <title>` replaces it.
+
+- `usage` — a line under each prompt and each reply with the model, the effort and the subscription quotas, each agent in its own convention: `_⚙ claude-opus-5-5 · high · début : 2 % 5h / 1 % hebdo (utilisé)_` … `_⚙ claude-opus-5-5 · high · fin : 9 % 5h / 2 % hebdo (utilisé)_` (Claude Code counts what is used, from 0 %); Antigravity shows the driving model and its effort (`_⚙ gemini-3.8-flash · low_`). Every model used in a turn is listed (Fable included). `false` turns it off.
+  - **Claude Code quotas** need the journal status line, once per machine: `node install.mjs --statusline` (`--uninstall` to remove). Hooks never receive the quotas; the status line input does. The script saves them to `~/.claude/journal-usage.json` with no model call and no network. A status line you already had keeps rendering. Not verified: whether clients other than the terminal CLI (IDE extension, web) run a status line. Where none runs, the line shows the model and effort, plus the last quotas the CLI saved on this machine, if any. A turn's end figures can lag by one API response, because the status line refreshes just after the reply. The next prompt's start figures catch up.
+  - **Antigravity quotas** are not read yet. Antigravity only exposes them through its local language server, not to hooks; this is a possible later addition.
 
 Change `dir` or verbosity later with `/journal init` again, or `/journal verbosity <level> [--web]` for verbosity alone.
 

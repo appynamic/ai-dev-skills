@@ -32,6 +32,8 @@ Take the first word of the arguments:
 | `init` | Set up the journal in this project (see "Setup"). |
 | anything else | It's a title: `journal.mjs rename <title>`. Date and NNN are kept, only the slug changes (the plan file follows). Replaces an auto title, which then becomes final. |
 
+**Usage line** (`usage` in the config, default on): under each prompt and reply, `_⚙ model · effort · début|fin : X % 5h / Y % hebdo (utilisé)_`. Claude Code quotas need the user-level status line `install.mjs --statusline`; offer it when the user asks about quotas or credits. Antigravity: model and effort only.
+
 **Auto title**: a few seconds after a draft's first reply, a background `claude -p` (Haiku) call renames it with a short English title from the exchange (`autoTitle` in the config; `status` → `autoTitle: true`). That title is provisional: the first approved plan or `/journal <title>` replaces it, `discard` still deletes it. Failures (no `claude` CLI…) land in the error log and leave the draft as is — one attempt per session.
 
 The journals directory is `dir` in `.claude/journal.config.json` (project-level, optional; default `docs/journals`), plus the optional `project` subfolder. `dir` may also live outside the repo (network share, Google Drive) — then it is set per machine in `.claude/journal.config.local.json` and `project` defaults to the repo name. Wherever this skill says `<dir>`, use the absolute `dir` from `journal.mjs status`.

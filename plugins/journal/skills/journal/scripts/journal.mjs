@@ -290,7 +290,36 @@ function hookPrompt(ctx, input) {
 		appendBlock(file, lib.renderReply({ time: lib.localTime(), blocks: redactBlocks(ctx, blocks), files, interrupted: blocks.length > 0, labels: ctx.labels }));
 		content = read(file);
 	}
-	appendBlock(file, lib.renderPrompt(lib.redactSecrets(text, ctx.config.redact), lib.needsSeparator(content)));
+	appendBlock(file, lib.renderPrompt(lib.redactSecrets(text, ctx.config.redact), lib.needsSeparator(content), claudeUsageLine(ctx, sid, input, 'start')));
+}
+
+// ─── Model / effort / quotas ──────────────────────────────────────────────────
+
+/** Written by journal-statusline.mjs (`install.mjs --statusline`): hooks never see the quotas. */
+function usageSnapshot() {
+	return readJson(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'journal-usage.json'));
+}
+
+/**
+ * Claude Code: `_⚙ model · effort · début|fin : X % 5h / Y % hebdo (utilisé)_`. The quotas are
+ * account-wide (any session's snapshot is valid); model/effort come from this session only.
+ * @param {Ctx} ctx @param {string} sid @param {any} input @param {'start' | 'end'} phase @param {any[]} [turn]
+ */
+function claudeUsageLine(ctx, sid, input, phase, turn) {
+	if (ctx.config.usage === false) return '';
+	const snap = usageSnapshot();
+	const own = snap.session_id === sid;
+	const fromTurn = turn ? lib.turnModels(turn) : { models: [] };
+	const models = fromTurn.models.length ? fromTurn.models : [own ? snap.model : input?.model?.id ?? input?.model].filter((m) => typeof m === 'string' && m);
+	const effort = fromTurn.effort ?? input?.effort?.level ?? process.env.CLAUDE_EFFORT ?? (own ? snap.effort : undefined);
+	return lib.renderUsageLine({ phase, models, effort, usage: lib.usageFromRateLimits(snap.rate_limits) }, ctx.labels);
+}
+
+/** Antigravity: the model (and its effort suffix) comes with every hook payload. @param {Ctx} ctx @param {any} input @param {'start' | 'end'} phase */
+function agyUsageLine(ctx, input, phase) {
+	if (ctx.config.usage === false) return '';
+	const { model, effort } = lib.parseAgyModel(input?.modelName);
+	return lib.renderUsageLine({ phase, models: model ? [model] : [], effort }, ctx.labels);
 }
 
 /** @param {Ctx} ctx @param {lib.AssistantBlock[]} blocks */
@@ -315,7 +344,7 @@ function hookStop(ctx, input) {
 	if (!lib.hasPendingReply(content) && !lib.extractAssistantBlocks(turn, 'text').length) return;
 	const blocks = lib.reconcileLastMessage(lib.extractAssistantBlocks(turn, ctx.verbosity), input.last_assistant_message, ctx.verbosity);
 	const files = lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs);
-	appendBlock(file, lib.renderReply({ time: lib.localTime(), blocks: redactBlocks(ctx, blocks), files, labels: ctx.labels }));
+	appendBlock(file, lib.renderReply({ time: lib.localTime(), blocks: redactBlocks(ctx, blocks), files, labels: ctx.labels, usage: claudeUsageLine(ctx, sid, input, 'end', turn) }));
 	startAutoTitle(ctx, sid, name);
 }
 
@@ -544,7 +573,7 @@ function agySync(ctx, input, mode) {
 	const { events, last } = agy.syncEvents(agy.parseSteps(read(input.transcriptPath ?? '')), { from: st.last, mode });
 	if (last === st.last && !events.length) return false;
 	try {
-		return isDiscarded(ctx, sid) ? false : applyAgyEvents(ctx, sid, events, st);
+		return isDiscarded(ctx, sid) ? false : applyAgyEvents(ctx, sid, events, st, input);
 	} finally {
 		// Advance even when nothing was written (paused, discarded): resuming must not replay the gap.
 		st.last = last;
@@ -558,10 +587,10 @@ function agySync(ctx, input, mode) {
 }
 
 /**
- * @param {Ctx} ctx @param {string} sid @param {agy.JournalEvent[]} events @param {{ plan?: string }} st
+ * @param {Ctx} ctx @param {string} sid @param {agy.JournalEvent[]} events @param {{ plan?: string }} st @param {any} [input] hook payload (modelName)
  * @returns {boolean} whether the conversation's journal was just created
  */
-function applyAgyEvents(ctx, sid, events, st) {
+function applyAgyEvents(ctx, sid, events, st, input) {
 	let name = findJournal(ctx, sid);
 	let created = false;
 	if (name && lib.isPaused(read(path.join(ctx.dir, name)), sid)) return false;
@@ -576,7 +605,7 @@ function applyAgyEvents(ctx, sid, events, st) {
 				created = true;
 			}
 			const content = read(path.join(ctx.dir, name));
-			appendBlock(path.join(ctx.dir, name), lib.renderPrompt(lib.redactSecrets(ev.text, ctx.config.redact), lib.needsSeparator(content)));
+			appendBlock(path.join(ctx.dir, name), lib.renderPrompt(lib.redactSecrets(ev.text, ctx.config.redact), lib.needsSeparator(content), agyUsageLine(ctx, input, 'start')));
 			continue;
 		}
 		if (!name) continue;
@@ -585,7 +614,7 @@ function applyAgyEvents(ctx, sid, events, st) {
 			const at = ev.steps.at(-1)?.created_at;
 			const blocks = lib.extractAssistantBlocks(entries, ctx.verbosity);
 			const files = lib.turnTouchedFiles(entries, ctx.root, ctx.excludeDirs);
-			appendBlock(path.join(ctx.dir, name), lib.renderReply({ time: lib.localTime(at ? new Date(at) : new Date()), blocks: redactBlocks(ctx, blocks), files, interrupted: ev.interrupted && blocks.length > 0, labels: ctx.labels, speaker: agy.SPEAKER }));
+			appendBlock(path.join(ctx.dir, name), lib.renderReply({ time: lib.localTime(at ? new Date(at) : new Date()), blocks: redactBlocks(ctx, blocks), files, interrupted: ev.interrupted && blocks.length > 0, labels: ctx.labels, speaker: agy.SPEAKER, usage: agyUsageLine(ctx, input, 'end') }));
 		} else if (ev.type === 'planApproved' && st.plan) {
 			const planText = read(st.plan);
 			if (planText) name = recordPlan(ctx, name, planText) ?? name;
@@ -815,7 +844,10 @@ function cmdBackfill(ctx, args) {
 		const interrupted = turn.some((e) => e.type === 'user' && /\[Request interrupted/.test(JSON.stringify(e.message?.content ?? '')));
 		const blocks = redactBlocks(ctx, lib.extractAssistantBlocks(turn, verbosity));
 		const lastTs = [...turn].reverse().find((e) => e.type === 'assistant' && e.timestamp)?.timestamp;
-		chunks.push(lib.renderReply({ time: lib.localTime(lastTs ? new Date(lastTs) : new Date()), blocks, files: lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs), interrupted: interrupted && blocks.length > 0, labels: ctx.labels }));
+		// No quota history in a transcript: model and effort only.
+		const used = lib.turnModels(turn);
+		const usage = ctx.config.usage === false ? '' : lib.renderUsageLine({ phase: 'end', models: used.models, effort: used.effort }, ctx.labels);
+		chunks.push(lib.renderReply({ time: lib.localTime(lastTs ? new Date(lastTs) : new Date()), blocks, files: lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs), interrupted: interrupted && blocks.length > 0, labels: ctx.labels, usage }));
 	}
 
 	const featureTitle = title ?? (approvedPlan ? planTitle(approvedPlan) : `${ctx.labels.draft} ${sid.slice(0, 8)}`);

@@ -130,3 +130,37 @@ describe('launched from a subfolder of the repo', () => {
 		assert.ok(!fs.existsSync(path.join(sub, 'docs')));
 	});
 });
+
+describe('usage lines (Claude Code, status line snapshot)', () => {
+	const sid = 'cccc3333-0000-4000-8000-000000000000';
+	/** @type {string} */ let cfg;
+	before(() => {
+		root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'journal-usage-')));
+		cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-usage-cfg-'));
+		execFileSync('git', ['init', '-q'], { cwd: root });
+		fs.mkdirSync(path.join(root, '.claude'));
+		fs.writeFileSync(path.join(root, '.claude', 'journal.config.json'), `${JSON.stringify({ autoTitle: false })}\n`);
+	});
+	after(() => {
+		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(cfg, { recursive: true, force: true });
+	});
+	const far = Math.floor(Date.now() / 1000) + 3600;
+	/** @param {number} five @param {number} week */
+	const snapshot = (five, week) => fs.writeFileSync(path.join(cfg, 'journal-usage.json'), JSON.stringify({ session_id: sid, model: 'claude-opus-5-5', effort: 'high', rate_limits: { five_hour: { used_percentage: five, resets_at: far }, seven_day: { used_percentage: week, resets_at: far } } }));
+
+	it('writes model · effort · start quotas on the prompt, and end quotas on the reply', () => {
+		snapshot(2, 1);
+		run(['prompt'], JSON.stringify({ session_id: sid, prompt: 'go' }), { CLAUDE_CONFIG_DIR: cfg });
+		const transcript = path.join(cfg, 't.jsonl');
+		fs.writeFileSync(transcript, [
+			{ type: 'user', origin: { kind: 'human' }, message: { content: 'go' } },
+			{ type: 'assistant', effort: 'high', message: { model: 'claude-fable-5-2', content: [{ type: 'text', text: 'Done.' }] } },
+		].map((e) => JSON.stringify(e)).join('\n'));
+		snapshot(9, 2);
+		run(['stop'], JSON.stringify({ session_id: sid, transcript_path: transcript }), { CLAUDE_CONFIG_DIR: cfg });
+		const text = readJournal(journals()[0]);
+		assert.match(text, /> go\n\n_⚙ claude-opus-5-5 · high · début : 2 % 5h \/ 1 % hebdo \(utilisé\)_\n\n<!-- journal:turn -->/);
+		assert.match(text, /Done\.\n\n_⚙ claude-fable-5-2 · high · fin : 9 % 5h \/ 2 % hebdo \(utilisé\)_\n\n<!-- journal:reply -->/);
+	});
+});

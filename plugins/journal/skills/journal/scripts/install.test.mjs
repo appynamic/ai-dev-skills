@@ -100,3 +100,31 @@ describe('install.mjs Claude Code + Antigravity coexistence', () => {
 		});
 	});
 });
+
+describe('install.mjs --statusline', () => {
+	it('taps an existing status line, then restores it on uninstall', () => {
+		const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'journal-sl-'));
+		try {
+			const settings = path.join(cfg, 'settings.json');
+			fs.writeFileSync(settings, JSON.stringify({ theme: 'dark', statusLine: { type: 'command', command: 'echo mine', padding: 1 } }, null, 2));
+			const run = (/** @type {string[]} */ ...a) => execFileSync(process.execPath, [INSTALL, '--quiet', '--statusline', ...a], { cwd: cfg, env: { ...process.env, CLAUDE_CONFIG_DIR: cfg } });
+			run();
+			run();
+			const s = JSON.parse(fs.readFileSync(settings, 'utf8'));
+			assert.match(s.statusLine.command, /journal-statusline\.mjs/);
+			assert.equal(s.statusLine.padding, 1);
+			assert.equal(JSON.parse(fs.readFileSync(path.join(cfg, 'journal-statusline.json'), 'utf8')).chain, 'echo mine', 'second run must not chain itself');
+			const input = JSON.stringify({ session_id: 's1', model: { id: 'claude-opus-5-5', display_name: 'Opus 5.5' }, effort: { level: 'high' }, rate_limits: { five_hour: { used_percentage: 3 }, seven_day: { used_percentage: 1 } } });
+			const out = execFileSync(process.execPath, [path.join(cfg, 'journal-statusline.mjs')], { input, encoding: 'utf8' });
+			assert.equal(out.trim(), 'mine', 'previous status line still renders');
+			const snap = JSON.parse(fs.readFileSync(path.join(cfg, 'journal-usage.json'), 'utf8'));
+			assert.equal(snap.rate_limits.five_hour.used_percentage, 3);
+			assert.equal(snap.effort, 'high');
+			run('--uninstall');
+			assert.deepEqual(JSON.parse(fs.readFileSync(settings, 'utf8')).statusLine, { type: 'command', command: 'echo mine', padding: 1 });
+			assert.ok(!fs.existsSync(path.join(cfg, 'journal-statusline.mjs')));
+		} finally {
+			fs.rmSync(cfg, { recursive: true, force: true });
+		}
+	});
+});

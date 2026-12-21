@@ -534,3 +534,38 @@ describe('continuationTurn (turn started by a background task notification)', ()
 		assert.equal(lib.continuationTurn([notif, conclusion, prompt, waiting]), null);
 	});
 });
+
+describe('model / effort / quota usage line', () => {
+	const L = lib.LABELS.fr;
+	it('parses the effort suffix of an Antigravity modelName', () => {
+		assert.deepEqual(lib.parseAgyModel('gemini-3.8-flash-low'), { model: 'gemini-3.8-flash', effort: 'low' });
+		assert.deepEqual(lib.parseAgyModel('auto'), { model: 'auto' });
+		assert.deepEqual(lib.parseAgyModel(undefined), {});
+	});
+	it('lists the main-thread models of a turn (Fable included) and its last effort', () => {
+		const turn = [
+			{ type: 'assistant', effort: 'high', message: { model: 'claude-opus-5-5' } },
+			{ type: 'assistant', isSidechain: true, message: { model: 'claude-haiku-5-5' } },
+			{ type: 'assistant', effort: 'high', message: { model: 'claude-fable-5-2' } },
+			{ type: 'assistant', message: { model: '<synthetic>' } },
+		];
+		assert.deepEqual(lib.turnModels(turn), { models: ['claude-opus-5-5', 'claude-fable-5-2'], effort: 'high' });
+	});
+	it('reads status line rate limits as used %, a past reset counting as 0 %', () => {
+		const now = 1_000_000_000_000;
+		const rl = { five_hour: { used_percentage: 9.4, resets_at: now / 1000 - 1 }, seven_day: { used_percentage: 2, resets_at: now / 1000 + 3600 } };
+		assert.deepEqual(lib.usageFromRateLimits(rl, now), { fiveHour: 0, weekly: 2, kind: 'used' });
+		assert.equal(lib.usageFromRateLimits(undefined), undefined);
+	});
+	it('renders start / end lines in each agent convention', () => {
+		assert.equal(lib.renderUsageLine({ phase: 'start', models: ['claude-opus-5-5'], effort: 'high', usage: { fiveHour: 2, weekly: 1, kind: 'used' } }, L), '_⚙ claude-opus-5-5 · high · début : 2 % 5h / 1 % hebdo (utilisé)_');
+		assert.equal(lib.renderUsageLine({ phase: 'end', usage: { fiveHour: 96, kind: 'remaining' } }, L), '_⚙ fin : 96 % 5h / — hebdo (restant)_');
+		assert.equal(lib.renderUsageLine({ phase: 'end' }, L), '');
+	});
+	it('keeps the turn / reply markers last', () => {
+		const p = lib.renderPrompt('hello', false, '_⚙ x_');
+		assert.ok(p.endsWith(`_⚙ x_\n\n${lib.TURN_MARKER}`));
+		const r = lib.renderReply({ time: '10:00', blocks: [{ type: 'text', text: 'ok' }], files: [], labels: L, usage: '_⚙ y_' });
+		assert.ok(r.endsWith(`ok\n\n_⚙ y_\n\n${lib.REPLY_MARKER}`));
+	});
+});
