@@ -381,3 +381,48 @@ Sur ce repo, un essai à blanc de `--target both` ajouterait `.agents/journal-gi
 Pense aussi à la version : elle est en 1.5.1. Si la 1.5.1 est déjà poussée, il faudra passer en 1.5.2 pour que la mise à jour soit livrée.
 
 <!-- journal:reply -->
+
+--------------------------------------------
+
+> i launched /journal init on ai-agents folder, the result (seems both mode is not the default with claude & antigravity ?) :
+>
+> <pasted_content id="7c63">
+> Journal init done for this project (Claude Code target). install.mjs --check passes.
+>
+> Defaults I picked, since you didn't specify: Claude Code only, journals in docs/journals, verbosity final locally, text+tools on Claude Code web. Tell me if you want Antigravity too, or a different verbosity or dir, and I'll re-run.
+>
+> Files touched:
+>
+> .claude/journal.config.json, .claude/journal-git-hook.mjs, .githooks/prepare-commit-msg
+> .gitattributes, .gitignore
+> package.json (prepare step)
+> CLAUDE.md (Journal section)
+> .claude/settings.json (plugin enabled, cloud hooks)
+> .claude/journal-runtime/ (cloud runtime copy)
+> docs/journals/README.md
+> Next steps for you:
+>
+> Commit .claude/settings.json and .claude/journal-runtime/ by hand. Cloud sessions need them. Note .claude/settings.json already had uncommitted changes from before this run.
+> Run /plugin to confirm the plugin is enabled.
+> Start a new session. Hooks load at session start, so this one won't journal.
+> </pasted_content id="7c63">
+
+<!-- journal:turn -->
+
+**Claude** · 11:43
+
+`/journal init` installe maintenant Claude Code et Antigravity par défaut. J'ai aussi passé la version en 1.5.2, puisque la 1.5.1 est déjà poussée. Rien n'est commité.
+
+**Pourquoi tu as eu Claude seul :** ton `/journal init` a bien tourné avec la 1.5.1, qui connaît `--target both`. Mais le skill demandait quels agents installer sans donner de valeur par défaut. Faute de réponse, l'agent est resté sur Claude Code seul.
+
+**Ce que j'ai changé dans [SKILL.md](plugins/journal/skills/journal/SKILL.md#L45) :** si tu ne réponds pas ou ne parles pas des agents, `/journal init` passe `--target both`. Claude seul ou Antigravity seul restent possibles si tu le demandes. Lancé à la main, `install.mjs` reste sur `claude` par défaut, pour qu'un coéquipier sans Antigravity ne reçoive pas un `AGENTS.md`.
+
+**Pour ton projet ai-agents, sans attendre la 1.5.2 :** relance `/journal init` en précisant « les deux », ou lance directement :
+```
+node <plugin>/skills/journal/scripts/install.mjs --target both
+```
+Ça ajoute la partie Antigravity par-dessus la partie Claude déjà en place, sans rien casser : `.agents/journal-git-hook.mjs`, la section Journal dans `AGENTS.md`, et un bloc `antigravity` dans `.gitignore` et `.gitattributes`.
+
+**Ensuite :** pousse, puis `claude plugin update journal@ai-dev-skills --scope user`, et ouvre une nouvelle session.
+
+<!-- journal:reply -->
