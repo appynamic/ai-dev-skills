@@ -126,3 +126,34 @@ Colle-moi le résultat et j'adapte le code en conséquence. En attendant, je lai
 _⚙ claude-opus-5-6 · medium · fin : 34 % 5h / 73 % hebdo (utilisé)_
 
 <!-- journal:reply -->
+
+--------------------------------------------
+
+> j'ai eu une branche sur ai-agents que je viens de merger sur main, il semble que cela fonctionne le usage probe sur claude code web (cloud) : regarde docs\journals\2026-12-22--002-pre-production-erp-checklist-review.md
+
+_⚙ début : 46 % 5h / 75 % hebdo (utilisé)_
+
+<!-- journal:turn -->
+
+**Claude** · 11:14
+
+Oui, **ça fonctionne sur le web**, et mes deux doutes sont levés. Dans la session web `8c3855d0`, les deux lignes ont leurs quotas :
+
+- `_⚙ début : 46 % 5h / 75 % hebdo (utilisé)_`
+- `_⚙ claude-haiku-5-5 · low · fin : 46 % 5h / 75 % hebdo (utilisé)_`
+
+Le bac à sable démarre sans fichier de quotas enregistré, donc ces chiffres viennent forcément de la sonde. `claude -p` y est bien disponible, connecté à ton abonnement, et renvoie les quotas.
+
+**Même valeur au début et à la fin** : ce n'est pas l'ancien bug. C'est un seul tour court en Haiku low, sans doute sous le seuil d'arrondi de 1 %. Un tour plus long devrait montrer un écart.
+
+**Le commit** : le problème que je craignais ne s'est pas produit ici. La ligne `fin` complétée est bien dans le commit `48119dc`, fait à 10:09:43 UTC. Mais un seul essai ne l'exclut pas : si Claude commite avant la fin de la sonde (quelques secondes), les quotas de fin peuvent manquer dans le commit, ou laisser le journal modifié. Le texte de la conversation, lui, est déjà écrit à ce moment-là.
+
+Je garderais donc `"usageProbe": true` dans `ai-agents`. Deux conséquences à connaître :
+- L'option est commitée, donc elle s'applique à toute l'équipe, en local comme sur le web.
+- Tes autres dépôts ont chacun besoin de la copie `.claude/journal-runtime/` à jour et de cette option pour en profiter sur le web.
+
+Si tu vois un jour un journal web sans quotas de fin, je peux faire attendre la sonde avant le commit, sur le web uniquement. Cela ajouterait quelques secondes, donc je ne le ferais pas sans cas réel.
+
+_⚙ claude-opus-5-6 · medium · fin : 46 % 5h / 75 % hebdo (utilisé)_
+
+<!-- journal:reply -->
