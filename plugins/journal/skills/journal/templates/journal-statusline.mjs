@@ -34,8 +34,9 @@ function save(input) {
 		model: input.model?.id,
 		model_name: input.model?.display_name,
 		effort: input.effort?.level,
-		// Absent before the session's first API response: keep the last known values (account-wide).
-		rate_limits: input.rate_limits ?? prev.rate_limits,
+		// Absent before the session's first API response: keep the last known values (account-wide),
+		// unless they are over 10 minutes old.
+		rate_limits: input.rate_limits ?? (prev.session_id === input.session_id || Date.now() - (prev.at ?? 0) < 600_000 ? prev.rate_limits : undefined),
 	};
 	if (JSON.stringify({ ...prev, at: undefined }) === JSON.stringify({ ...next, at: undefined })) return;
 	fs.writeFileSync(SNAPSHOT, `${JSON.stringify({ ...next, at: Date.now() })}\n`);

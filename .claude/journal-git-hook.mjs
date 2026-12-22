@@ -15,8 +15,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The config lives next to this script: .claude/ or .agents/.
-const CONFIG_DIR = path.dirname(fileURLToPath(import.meta.url));
+// The config lives next to this script: .claude/ or .agents/. An .agents/ without its own config
+// shares .claude/'s, like the Antigravity hooks do (journal.mjs configDirFor).
+const OWN_DIR = path.dirname(fileURLToPath(import.meta.url));
+const CLAUDE_DIR = path.join(OWN_DIR, '..', '.claude');
+const CONFIG_DIR = !fs.existsSync(path.join(OWN_DIR, 'journal.config.json')) && fs.existsSync(path.join(CLAUDE_DIR, 'journal.config.json')) ? CLAUDE_DIR : OWN_DIR;
 
 const JOURNAL_RE = /^(\d{4}-\d{2}-\d{2})--(\d{3})-(.+)\.md$/;
 const TRAILER_RE = /^[A-Za-z][\w-]*: \S/;

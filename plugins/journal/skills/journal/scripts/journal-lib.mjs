@@ -18,6 +18,7 @@ export const VERBOSITIES = ['final', 'text', 'text+tools'];
  * @property {{ default?: Verbosity, web?: Verbosity } | Verbosity} [verbosity]
  * @property {string[]} [redact]
  * @property {boolean} [usage] model · effort · quotas line at each prompt and reply (default true; quotas need `install.mjs --statusline`)
+ * @property {boolean | string} [usageProbe] where no status line runs (VS Code), reads the quotas with a background `claude -p` (Haiku, low) after a prompt / reply: true, or a string = a custom command printing its stream-json (default false; env CLAUDE_JOURNAL_USAGE_PROBE=1)
  * @property {boolean | string} [autoTitle] names a draft after its first reply: true = `claude -p` (Haiku), a string = a custom command (prompt on stdin, title on stdout), false = off
  */
 
@@ -533,6 +534,54 @@ export function renderUsageLine(o, labels) {
 		parts.push(`${o.phase === 'start' ? labels.usageStart : labels.usageEnd} : ${fmt(u.fiveHour)} ${labels.fiveHour} / ${fmt(u.weekly)} ${labels.weekly} (${u.kind === 'used' ? labels.used : labels.remaining})`);
 	}
 	return parts.length ? `_⚙ ${escapeMarkers(parts.join(' · '))}_` : '';
+}
+
+/**
+ * `claude -p --output-format stream-json` output → status line shaped `rate_limits`.
+ * @param {string} out
+ */
+export function parseProbeOutput(out) {
+	/** @type {any} */
+	let windows;
+	for (const line of out.split('\n')) {
+		if (!line.includes('"rate_limit_event"')) continue;
+		try {
+			const e = JSON.parse(line);
+			if (e.type === 'rate_limit_event') windows = e.rate_limit_info?.unifiedWindows ?? windows;
+		} catch {
+			// not a JSON line
+		}
+	}
+	/** @param {any} w */
+	const window = (w) => (typeof w?.utilization === 'number' ? { used_percentage: Math.round(w.utilization * 1000) / 10, resets_at: w.resetsAt } : undefined);
+	const five_hour = window(windows?.five_hour);
+	const seven_day = window(windows?.seven_day);
+	return five_hour || seven_day ? { five_hour, seven_day } : undefined;
+}
+
+/** @param {string} content @param {string} marker */
+export function countMarker(content, marker) {
+	return content.split(marker).length - 1;
+}
+
+/**
+ * Sets the quotas on the usage line above the nth turn / reply marker (added if there is none).
+ * @param {string} content @param {{ phase: 'start' | 'end', nth: number, usage: Usage }} o @param {typeof LABELS.fr} labels
+ */
+export function setUsageQuotas(content, o, labels) {
+	const marker = o.phase === 'start' ? TURN_MARKER : REPLY_MARKER;
+	let at = -1;
+	for (let i = 0; i < o.nth; i++) {
+		at = content.indexOf(marker, at + 1);
+		if (at < 0) return content;
+	}
+	if (at < 0) return content;
+	const before = content.slice(0, at).trimEnd();
+	const lineStart = before.lastIndexOf('\n') + 1;
+	const line = before.slice(lineStart).match(/^_⚙ (.*)_$/);
+	const known = (line?.[1] ?? '').split(' · ').filter((p) => p && !p.startsWith(`${labels.usageStart} : `) && !p.startsWith(`${labels.usageEnd} : `));
+	const next = renderUsageLine({ phase: o.phase, models: known, usage: o.usage }, labels).replace(/^_⚙ .*_$/, (l) => (known.length > 1 ? l.replace(known.join(' + '), () => known.join(' · ')) : l));
+	return `${line ? before.slice(0, lineStart) : `${before}\n\n`}${next}\n\n${content.slice(at)}`;
 }
 
 /** @typedef {{ type: 'text', text: string } | { type: 'tools', tools: { name: string, count: number }[] }} AssistantBlock */

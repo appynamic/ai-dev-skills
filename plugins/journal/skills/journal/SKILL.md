@@ -32,7 +32,7 @@ Take the first word of the arguments:
 | `init` | Set up the journal in this project (see "Setup"). |
 | anything else | It's a title: `journal.mjs rename <title>`. Date and NNN are kept, only the slug changes (the plan file follows). Replaces an auto title, which then becomes final. |
 
-**Usage line** (`usage` in the config, default on): under each prompt and reply, `_⚙ model · effort · début|fin : X % 5h / Y % hebdo (utilisé)_`. Claude Code quotas need the user-level status line `install.mjs --statusline`; offer it when the user asks about quotas or credits. Antigravity: model and effort only.
+**Usage line** (`usage` in the config, default on): under each prompt and reply, `_⚙ model · effort · début|fin : X % 5h / Y % hebdo (utilisé)_`. Claude Code quotas need the user-level status line `install.mjs --statusline`; offer it when the user asks about quotas or credits. VS Code runs no status line: there, `usageProbe: true` (or env `CLAUDE_JOURNAL_USAGE_PROBE=1`) reads them with a small background Haiku call. Antigravity: model and effort only.
 
 **Auto title**: a few seconds after a draft's first reply, a background `claude -p` (Haiku) call renames it with a short English title from the exchange (`autoTitle` in the config; `status` → `autoTitle: true`). That title is provisional: the first approved plan or `/journal <title>` replaces it, `discard` still deletes it. Failures (no `claude` CLI…) land in the error log and leave the draft as is — one attempt per session.
 

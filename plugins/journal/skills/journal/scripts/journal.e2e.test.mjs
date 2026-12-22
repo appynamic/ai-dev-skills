@@ -163,4 +163,45 @@ describe('usage lines (Claude Code, status line snapshot)', () => {
 		assert.match(text, /> go\n\n_⚙ claude-opus-5-5 · high · début : 2 % 5h \/ 1 % hebdo \(utilisé\)_\n\n<!-- journal:turn -->/);
 		assert.match(text, /Done\.\n\n_⚙ claude-fable-5-2 · high · fin : 9 % 5h \/ 2 % hebdo \(utilisé\)_\n\n<!-- journal:reply -->/);
 	});
+
+	it("drops another session's quotas once stale (VS Code never refreshes the snapshot)", () => {
+		const other = 'dddd4444-0000-4000-8000-000000000000';
+		const save = (/** @type {number} */ at) => fs.writeFileSync(path.join(cfg, 'journal-usage.json'), JSON.stringify({ session_id: sid, at, rate_limits: { five_hour: { used_percentage: 41, resets_at: far }, seven_day: { used_percentage: 50, resets_at: far } } }));
+		const text = () => journals().map(readJournal).join('\n');
+		save(Date.now() - 3600_000);
+		run(['prompt'], JSON.stringify({ session_id: other, prompt: 'stale' }), { CLAUDE_CONFIG_DIR: cfg });
+		assert.match(text(), /> stale\n/);
+		assert.doesNotMatch(text(), /41 % 5h/);
+		save(Date.now());
+		run(['prompt'], JSON.stringify({ session_id: other, prompt: 'fresh' }), { CLAUDE_CONFIG_DIR: cfg });
+		assert.match(text(), /> fresh\n\n_⚙ .*début : 41 % 5h/);
+	});
+
+	it('usageProbe: completes the start and end lines in the background, keeping model and effort', async () => {
+		const probed = 'eeee5555-0000-4000-8000-000000000000';
+		const event = path.join(cfg, 'event.jsonl');
+		const quotas = (/** @type {number} */ five) => fs.writeFileSync(event, JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: five, resetsAt: far }, seven_day: { utilization: 0.72, resetsAt: far } } } }));
+		const fake = path.join(cfg, 'fake.mjs');
+		fs.writeFileSync(fake, `import fs from 'node:fs'; console.log(fs.readFileSync(${JSON.stringify(event)}, 'utf8'));`);
+		fs.writeFileSync(path.join(root, '.claude', 'journal.config.json'), JSON.stringify({ autoTitle: false, usageProbe: `node "${fake}"` }));
+		const env = { CLAUDE_CONFIG_DIR: cfg, CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' };
+		const text = () => readJournal(/** @type {string} */ (journals().find((n) => n.includes('eeee5555'))));
+		const until = async (/** @type {RegExp} */ re) => {
+			for (let i = 0; i < 100 && !re.test(text()); i++) await new Promise((r) => setTimeout(r, 100));
+			assert.match(text(), re);
+		};
+		fs.rmSync(path.join(cfg, 'journal-usage.json'), { force: true });
+		quotas(0.33);
+		run(['prompt'], JSON.stringify({ session_id: probed, prompt: 'go' }), env);
+		await until(/> go\n\n_⚙ début : 33 % 5h \/ 72 % hebdo \(utilisé\)_\n\n<!-- journal:turn -->/);
+		const transcript = path.join(cfg, 'p.jsonl');
+		fs.writeFileSync(transcript, [
+			{ type: 'user', origin: { kind: 'human' }, message: { content: 'go' } },
+			{ type: 'assistant', effort: 'medium', message: { model: 'claude-opus-5-6', content: [{ type: 'text', text: 'Done.' }] } },
+		].map((e) => JSON.stringify(e)).join('\n'));
+		quotas(0.35);
+		run(['stop'], JSON.stringify({ session_id: probed, transcript_path: transcript }), env);
+		await until(/Done\.\n\n_⚙ claude-opus-5-6 · medium · fin : 35 % 5h \/ 72 % hebdo \(utilisé\)_\n\n<!-- journal:reply -->/);
+		assert.match(text(), /début : 33 % 5h/);
+	});
 });
