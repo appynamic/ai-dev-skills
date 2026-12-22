@@ -202,6 +202,7 @@ describe('usage lines (Claude Code, status line snapshot)', () => {
 		quotas(0.35);
 		run(['stop'], JSON.stringify({ session_id: probed, transcript_path: transcript }), env);
 		await until(/Done\.\n\n_⚙ claude-opus-5-6 · medium · fin : 35 % 5h \/ 72 % hebdo \(utilisé\)_\n\n<!-- journal:reply -->/);
-		assert.match(text(), /début : 33 % 5h/);
+		// The start line gets the model once the transcript tells it.
+		assert.match(text(), /> go\n\n_⚙ claude-opus-5-6 · medium · début : 33 % 5h \/ 72 % hebdo \(utilisé\)_\n\n<!-- journal:turn -->/);
 	});
 });

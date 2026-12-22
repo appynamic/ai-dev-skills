@@ -568,6 +568,16 @@ describe('model / effort / quota usage line', () => {
 		assert.equal(lib.renderUsageLine({ phase: 'end', usage: { fiveHour: 96, kind: 'remaining' } }, L), '_⚙ fin : 96 % 5h / — hebdo (restant)_');
 		assert.equal(lib.renderUsageLine({ phase: 'end' }, L), '');
 	});
+	it('completes the last start line with the first model of the turn, unless one is known', () => {
+		const used = { models: ['claude-opus-5-6', 'claude-fable-5-2'], effort: 'high' };
+		const doc = (/** @type {string} */ line) => `> old\n\n${lib.TURN_MARKER}\n\n> go\n\n${line ? `${line}\n\n` : ''}${lib.TURN_MARKER}\n`;
+		assert.equal(lib.setStartModel(doc('_⚙ début : 2 % 5h / 1 % hebdo (utilisé)_'), used), doc('_⚙ claude-opus-5-6 · high · début : 2 % 5h / 1 % hebdo (utilisé)_'));
+		assert.equal(lib.setStartModel(doc('_⚙ low · début : 2 % 5h / 1 % hebdo (utilisé)_'), used), doc('_⚙ claude-opus-5-6 · low · début : 2 % 5h / 1 % hebdo (utilisé)_'));
+		assert.equal(lib.setStartModel(doc(''), used), doc('_⚙ claude-opus-5-6 · high_'));
+		const known = doc('_⚙ claude-haiku-5-5 · low · début : 2 % 5h / 1 % hebdo (utilisé)_');
+		assert.equal(lib.setStartModel(known, used), known);
+		assert.equal(lib.setStartModel(doc(''), { models: [] }), doc(''));
+	});
 	it('keeps the turn / reply markers last', () => {
 		const p = lib.renderPrompt('hello', false, '_⚙ x_');
 		assert.ok(p.endsWith(`_⚙ x_\n\n${lib.TURN_MARKER}`));

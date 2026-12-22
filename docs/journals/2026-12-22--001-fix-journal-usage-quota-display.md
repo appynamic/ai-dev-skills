@@ -157,3 +157,68 @@ Si tu vois un jour un journal web sans quotas de fin, je peux faire attendre la 
 _⚙ claude-opus-5-6 · medium · fin : 46 % 5h / 75 % hebdo (utilisé)_
 
 <!-- journal:reply -->
+
+--------------------------------------------
+
+> pourquoi au  : "_⚙ début : 46 % 5h / 75 % hebdo (utilisé)_" on ne met pas le model utilisé comme à la fin ?
+
+_⚙ début : 48 % 5h / 75 % hebdo (utilisé)_
+
+<!-- journal:turn -->
+
+**Claude** · 11:20
+
+Parce qu'au moment du prompt, **le hook ne connaît pas encore le modèle**. Claude Code ne le lui transmet pas à cet instant, et aucune réponse n'a encore été produite.
+
+- **À la fin**, le journal lit le transcript, où chaque réponse indique le modèle et l'effort réellement utilisés. C'est donc fiable, même si plusieurs modèles ont servi pendant le tour.
+- **Au début**, la seule source est la status line, qui enregistre le modèle de la session. Dans le terminal, tu as donc bien `_⚙ claude-opus-5-5 · high · début : …_`. Sous VS Code et sur le web, il n'y en a pas, et la sonde ne lit que les quotas : son propre modèle est toujours Haiku, l'afficher serait trompeur.
+
+J'ai préféré ne rien mettre plutôt que de deviner. Reprendre le modèle du tour précédent, par exemple, serait faux dès que tu en changes entre deux prompts, et impossible au premier.
+
+On peut quand même l'avoir de façon fiable : **compléter la ligne de début à la fin du tour**, avec le premier modèle réellement utilisé et son effort. Tu aurais alors :
+
+```
+_⚙ claude-opus-5-6 · medium · début : 46 % 5h / 75 % hebdo (utilisé)_
+…
+_⚙ claude-opus-5-6 · medium · fin : 47 % 5h / 75 % hebdo (utilisé)_
+```
+
+Le modèle n'apparaîtrait au début qu'une fois la réponse terminée, et l'information répéterait le plus souvent celle de la fin. L'intérêt est surtout d'avoir des lignes homogènes, sans appel supplémentaire. C'est un petit changement : tu veux que je le fasse ?
+
+_⚙ claude-opus-5-6 · medium · fin : 48 % 5h / 75 % hebdo (utilisé)_
+
+<!-- journal:reply -->
+
+--------------------------------------------
+
+> oui fais le
+
+_⚙ début : 48 % 5h / 75 % hebdo (utilisé)_
+
+<!-- journal:turn -->
+
+**Claude** · 11:33
+
+C'est fait : sous VS Code et sur le web, la ligne de début reçoit le modèle et l'effort à la fin du tour.
+
+```
+_⚙ claude-opus-5-6 · medium · début : 33 % 5h / 72 % hebdo (utilisé)_
+```
+
+- **Plusieurs modèles dans le tour** : le début affiche le premier utilisé, la fin les liste tous.
+- **Dans le terminal** : si la status line a déjà donné le modèle au moment du prompt, la ligne n'est pas modifiée.
+- **Tour interrompu** : la ligne de début est complétée au prompt suivant, à partir du transcript.
+- **Sans `usageProbe`** : le début affiche quand même le modèle et l'effort, sans les quotas.
+
+Cela n'ajoute aucun appel à un modèle. Les 91 tests passent, dont un nouveau pour ce cas, mais je n'ai pas encore essayé dans une vraie session VS Code ou web. Le code est dans [journal.mjs](plugins/journal/skills/journal/scripts/journal.mjs) et [journal-lib.mjs](plugins/journal/skills/journal/scripts/journal-lib.mjs), et le [README](README.md) est à jour.
+
+**Pour l'activer**
+1. Publie une nouvelle version (la 1.5.4 ne contient pas ce changement), puis mets à jour le plugin.
+2. Pour le web, relance `/journal init` dans `ai-agents` et commite `.claude/journal-runtime/`.
+3. Fais de même dans `ai-dev-skills` si tu veux la sonde sur le web ici : sa copie ne la contient toujours pas, même en 1.5.4.
+
+Je n'ai rien commité, et les journaux déjà écrits ne changent pas.
+
+_⚙ claude-opus-5-6 · medium · fin : 48 % 5h / 75 % hebdo (utilisé)_
+
+<!-- journal:reply -->

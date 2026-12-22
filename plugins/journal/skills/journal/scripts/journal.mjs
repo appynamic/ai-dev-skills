@@ -287,6 +287,7 @@ function hookPrompt(ctx, input) {
 		const turn = lib.previousTurn(readTranscript(input.transcript_path), text);
 		const blocks = lib.extractAssistantBlocks(turn, ctx.verbosity);
 		const files = lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs);
+		completeStartLine(ctx, file, turn);
 		appendBlock(file, lib.renderReply({ time: lib.localTime(), blocks: redactBlocks(ctx, blocks), files, interrupted: blocks.length > 0, labels: ctx.labels }));
 		content = read(file);
 	}
@@ -364,6 +365,14 @@ function claudeUsageLine(ctx, sid, input, phase, turn) {
 	return lib.renderUsageLine({ phase, models, effort, usage: live ? lib.usageFromRateLimits(snap.rate_limits) : undefined }, ctx.labels);
 }
 
+/** @param {Ctx} ctx @param {string} file @param {any[]} turn */
+function completeStartLine(ctx, file, turn) {
+	if (ctx.config.usage === false) return;
+	const content = read(file);
+	const next = lib.setStartModel(content, lib.turnModels(turn));
+	if (next !== content) write(file, next);
+}
+
 /** Antigravity: the model (and its effort suffix) comes with every hook payload. @param {Ctx} ctx @param {any} input @param {'start' | 'end'} phase */
 function agyUsageLine(ctx, input, phase) {
 	if (ctx.config.usage === false) return '';
@@ -393,6 +402,7 @@ function hookStop(ctx, input) {
 	if (!lib.hasPendingReply(content) && !lib.extractAssistantBlocks(turn, 'text').length) return;
 	const blocks = lib.reconcileLastMessage(lib.extractAssistantBlocks(turn, ctx.verbosity), input.last_assistant_message, ctx.verbosity);
 	const files = lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs);
+	if (lib.hasPendingReply(content)) completeStartLine(ctx, file, turn);
 	appendBlock(file, lib.renderReply({ time: lib.localTime(), blocks: redactBlocks(ctx, blocks), files, labels: ctx.labels, usage: claudeUsageLine(ctx, sid, input, 'end', turn) }));
 	if (needsProbe(ctx, sid, 'end')) startProbe(ctx, sid, file, 'end');
 	startAutoTitle(ctx, sid, name);

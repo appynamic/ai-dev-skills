@@ -584,6 +584,25 @@ export function setUsageQuotas(content, o, labels) {
 	return `${line ? before.slice(0, lineStart) : `${before}\n\n`}${next}\n\n${content.slice(at)}`;
 }
 
+/**
+ * Adds the model (and effort) to the last turn's start line when it wasn't known at the prompt:
+ * only a status line tells it that early, the transcript does once the turn is over.
+ * @param {string} content @param {{ models: string[], effort?: string }} used first model = the one that started the turn
+ */
+export function setStartModel(content, used) {
+	const at = content.lastIndexOf(TURN_MARKER);
+	if (at < 0 || !used.models.length) return content;
+	const before = content.slice(0, at).trimEnd();
+	const lineStart = before.lastIndexOf('\n') + 1;
+	const line = before.slice(lineStart).match(/^_⚙ (.*)_$/);
+	const parts = line ? line[1].split(' · ') : [];
+	const effort = /^(minimal|low|medium|high|xhigh|max)$/.test(parts[0] ?? '') ? parts.shift() : used.effort;
+	// What is left is the quotas, or a model already known at the prompt.
+	if (parts.length && !parts[0].includes(' : ')) return content;
+	const next = `_⚙ ${[escapeMarkers(used.models[0]), effort, ...parts].filter(Boolean).join(' · ')}_`;
+	return `${line ? before.slice(0, lineStart) : `${before}\n\n`}${next}\n\n${content.slice(at)}`;
+}
+
 /** @typedef {{ type: 'text', text: string } | { type: 'tools', tools: { name: string, count: number }[] }} AssistantBlock */
 
 /** @param {{ name: string, count: number }[]} tools */
