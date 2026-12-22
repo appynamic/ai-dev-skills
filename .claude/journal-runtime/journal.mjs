@@ -3,7 +3,7 @@
 // Entry point of the journal skill (github.com/appynamic/ai-dev-skills), for Claude Code and
 // Antigravity (`--agent antigravity`, see agents/antigravity.mjs). Two families of commands:
 //   hooks (read a JSON payload on stdin): session | prompt | stop | tool | precommit
-//   CLI   (called by /journal or by hand): status | rename | use | pause | resume | discard | verbosity | table | backfill | autotitle | help
+//   CLI   (called by /journal or by hand): status | rename | use | pause | resume | discard | verbosity | table | backfill | autotitle | usageprobe | help
 // Hook commands must never break a Claude Code session: every error is swallowed into
 // .claude/journal-errors.log and the process exits 0. Only `precommit` may deny, on purpose.
 //
@@ -287,32 +287,90 @@ function hookPrompt(ctx, input) {
 		const turn = lib.previousTurn(readTranscript(input.transcript_path), text);
 		const blocks = lib.extractAssistantBlocks(turn, ctx.verbosity);
 		const files = lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs);
+		completeStartLine(ctx, file, turn);
 		appendBlock(file, lib.renderReply({ time: lib.localTime(), blocks: redactBlocks(ctx, blocks), files, interrupted: blocks.length > 0, labels: ctx.labels }));
 		content = read(file);
 	}
 	appendBlock(file, lib.renderPrompt(lib.redactSecrets(text, ctx.config.redact), lib.needsSeparator(content), claudeUsageLine(ctx, sid, input, 'start')));
+	if (needsProbe(ctx, sid, 'start')) startProbe(ctx, sid, file, 'start');
 }
 
 // ─── Model / effort / quotas ──────────────────────────────────────────────────
 
+/** How long another session's quotas stay meaningful (ms). */
+const SNAPSHOT_MAX_AGE = 10 * 60_000;
+
 /** Written by journal-statusline.mjs (`install.mjs --statusline`): hooks never see the quotas. */
 function usageSnapshot() {
-	return readJson(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'journal-usage.json'));
+	return readJson(snapshotPath());
 }
+
+function snapshotPath() {
+	return path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'journal-usage.json');
+}
+
+/** This session's own status line wrote the snapshot (a CLI session resumed in VS Code no longer has one). @param {any} snap @param {string} sid */
+function fromOwnStatusLine(snap, sid) {
+	return snap.session_id === sid && !snap.probe && process.env.CLAUDE_CODE_ENTRYPOINT !== 'claude-vscode';
+}
+
+/** @param {any} snap */
+function isFresh(snap) {
+	return Date.now() - (snap.at ?? 0) < SNAPSHOT_MAX_AGE;
+}
+
+/** A prompt can reuse a fresh snapshot; a reply has just spent quota, so it needs a new one. @param {Ctx} ctx @param {string} sid @param {'start' | 'end'} phase */
+function needsProbe(ctx, sid, phase) {
+	if (ctx.config.usage === false || !probeSetting(ctx)) return false;
+	const snap = usageSnapshot();
+	return !fromOwnStatusLine(snap, sid) && (phase === 'end' || !isFresh(snap));
+}
+
+/** @param {Ctx} ctx */
+function probeSetting(ctx) {
+	return ctx.config.usageProbe ?? process.env.CLAUDE_JOURNAL_USAGE_PROBE === '1';
+}
+
+/** Detached like `autotitle`: the call takes several seconds. @param {Ctx} ctx @param {string} sid @param {string} file @param {'start' | 'end'} phase */
+function startProbe(ctx, sid, file, phase) {
+	const nth = lib.countMarker(read(file), phase === 'start' ? lib.TURN_MARKER : lib.REPLY_MARKER);
+	const child = spawn(process.execPath, [import.meta.filename, 'usageprobe', '--session', sid, '--phase', phase, '--nth', String(nth), '--agent', ctx.agent], {
+		cwd: ctx.root,
+		env: { ...process.env, CLAUDE_PROJECT_DIR: ctx.root },
+		...lib.autoTitleSpawnOptions(),
+	});
+	child.on('error', (err) => logError(ctx.root, err));
+	child.unref();
+}
+
+/** The cheapest call that makes the CLI report the quotas (`rate_limit_event`): Haiku, low effort, no tools, settings or MCP. */
+const PROBE_COMMAND = 'claude -p --model haiku --effort low --setting-sources= --strict-mcp-config --tools= --no-session-persistence --system-prompt "Reply ok." --output-format stream-json --verbose';
 
 /**
  * Claude Code: `_⚙ model · effort · début|fin : X % 5h / Y % hebdo (utilisé)_`. The quotas are
- * account-wide (any session's snapshot is valid); model/effort come from this session only.
+ * account-wide, so another session's snapshot is valid while fresh; past that it is dropped: clients
+ * that run no status line (VS Code extension) would otherwise repeat the CLI's last figures forever.
+ * Model/effort come from this session only.
  * @param {Ctx} ctx @param {string} sid @param {any} input @param {'start' | 'end'} phase @param {any[]} [turn]
  */
 function claudeUsageLine(ctx, sid, input, phase, turn) {
 	if (ctx.config.usage === false) return '';
 	const snap = usageSnapshot();
 	const own = snap.session_id === sid;
+	// A pending probe fills the quotas in a few seconds later.
+	const live = !needsProbe(ctx, sid, phase) && (fromOwnStatusLine(snap, sid) || isFresh(snap));
 	const fromTurn = turn ? lib.turnModels(turn) : { models: [] };
 	const models = fromTurn.models.length ? fromTurn.models : [own ? snap.model : input?.model?.id ?? input?.model].filter((m) => typeof m === 'string' && m);
 	const effort = fromTurn.effort ?? input?.effort?.level ?? process.env.CLAUDE_EFFORT ?? (own ? snap.effort : undefined);
-	return lib.renderUsageLine({ phase, models, effort, usage: lib.usageFromRateLimits(snap.rate_limits) }, ctx.labels);
+	return lib.renderUsageLine({ phase, models, effort, usage: live ? lib.usageFromRateLimits(snap.rate_limits) : undefined }, ctx.labels);
+}
+
+/** @param {Ctx} ctx @param {string} file @param {any[]} turn */
+function completeStartLine(ctx, file, turn) {
+	if (ctx.config.usage === false) return;
+	const content = read(file);
+	const next = lib.setStartModel(content, lib.turnModels(turn));
+	if (next !== content) write(file, next);
 }
 
 /** Antigravity: the model (and its effort suffix) comes with every hook payload. @param {Ctx} ctx @param {any} input @param {'start' | 'end'} phase */
@@ -344,7 +402,9 @@ function hookStop(ctx, input) {
 	if (!lib.hasPendingReply(content) && !lib.extractAssistantBlocks(turn, 'text').length) return;
 	const blocks = lib.reconcileLastMessage(lib.extractAssistantBlocks(turn, ctx.verbosity), input.last_assistant_message, ctx.verbosity);
 	const files = lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs);
+	if (lib.hasPendingReply(content)) completeStartLine(ctx, file, turn);
 	appendBlock(file, lib.renderReply({ time: lib.localTime(), blocks: redactBlocks(ctx, blocks), files, labels: ctx.labels, usage: claudeUsageLine(ctx, sid, input, 'end', turn) }));
+	if (needsProbe(ctx, sid, 'end')) startProbe(ctx, sid, file, 'end');
 	startAutoTitle(ctx, sid, name);
 }
 
@@ -782,6 +842,25 @@ function cmdAutotitle(ctx, args) {
 	process.stdout.write(`${rel(ctx, next)}\n`);
 }
 
+/** Reads the quotas with a minimal model call, saves them, then completes the usage line that asked for them. @param {Ctx} ctx @param {string[]} args */
+function cmdUsageProbe(ctx, args) {
+	const phase = takeFlag(args, '--phase') === 'start' ? 'start' : 'end';
+	const nth = Number(takeFlag(args, '--nth'));
+	const sid = sessionFrom(args);
+	const setting = probeSetting(ctx);
+	const command = typeof setting === 'string' && setting.trim() ? setting : PROBE_COMMAND;
+	const out = execSync(command, { input: 'ok', encoding: 'utf8', cwd: os.tmpdir(), env: { ...process.env, CLAUDE_JOURNAL_DISABLED: '1' }, timeout: 60_000, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+	const rateLimits = lib.parseProbeOutput(out);
+	const usage = lib.usageFromRateLimits(rateLimits);
+	if (!usage) throw new Error('the usage probe returned no quotas (API key instead of a subscription?)');
+	fs.writeFileSync(snapshotPath(), `${JSON.stringify({ session_id: sid, probe: true, rate_limits: rateLimits, at: Date.now() })}\n`);
+	// Looked up again: auto title may have renamed the journal meanwhile.
+	const name = findJournal(ctx, sid);
+	if (!name) return;
+	const file = path.join(ctx.dir, name);
+	write(file, lib.setUsageQuotas(read(file), { phase, nth, usage }, ctx.labels));
+}
+
 /**
  * Rebuilds a whole journal from a transcript with exactly the hooks' rendering. Needed for the
  * session that installs the plugin (hooks only load at the next session) and for older sessions.
@@ -987,10 +1066,11 @@ async function main() {
 		else if (cmd === 'table') cmdTable(ctx);
 		else if (cmd === 'backfill') cmdBackfill(ctx, args);
 		else if (cmd === 'autotitle') cmdAutotitle(ctx, args);
+		else if (cmd === 'usageprobe') cmdUsageProbe(ctx, args);
 		else process.stdout.write(HELP);
 	} catch (err) {
 		// Detached from any terminal when a hook started it: the error log is the only witness.
-		if (cmd === 'autotitle') logError(ctx.root, err, { cmd });
+		if (cmd === 'autotitle' || cmd === 'usageprobe') logError(ctx.root, err, { cmd });
 		process.stderr.write(`journal: ${err instanceof Error ? err.message : String(err)}\n`);
 		process.exitCode = 1;
 	}

@@ -4,3 +4,10 @@
 .claude/journal.config.json text eol=lf
 docs/journals/*.md text eol=lf
 # journal-skill:claude:end
+
+# journal-skill:antigravity:start
+.githooks/* text eol=lf
+.agents/journal-git-hook.mjs text eol=lf
+.agents/journal.config.json text eol=lf
+docs/journals/*.md text eol=lf
+# journal-skill:antigravity:end

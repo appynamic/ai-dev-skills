@@ -17,3 +17,12 @@ node_modules/
 .claude/journal-autotitled
 .claude/journal-state.json
 # journal-skill:claude:end
+
+# journal-skill:antigravity:start
+.agents/journal-state.json
+.agents/journal-dump/
+.agents/journal.config.local.json
+.agents/journal-errors.log
+.agents/journal-discarded
+.agents/journal-autotitled
+# journal-skill:antigravity:end
