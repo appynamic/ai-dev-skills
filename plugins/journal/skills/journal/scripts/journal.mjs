@@ -3,7 +3,7 @@
 // Entry point of the journal skill (github.com/appynamic/ai-dev-skills), for Claude Code and
 // Antigravity (`--agent antigravity`, see agents/antigravity.mjs). Two families of commands:
 //   hooks (read a JSON payload on stdin): session | prompt | stop | tool | precommit
-//   CLI   (called by /journal or by hand): status | rename | use | pause | resume | discard | verbosity | table | backfill | autotitle | usageprobe | help
+//   CLI   (called by /journal or by hand): note | sync | status | rename | use | pause | resume | discard | verbosity | table | backfill | autotitle | usageprobe | help
 // Hook commands must never break a Claude Code session: every error is swallowed into
 // .claude/journal-errors.log and the process exits 0. Only `precommit` may deny, on purpose.
 //
@@ -97,9 +97,56 @@ function loadConfig(root, configDir) {
 	return { ...lib.DEFAULT_CONFIG, ...raw, verbosity };
 }
 
-/** @param {any} [input] @param {Agent} [agent] */
-function context(input, agent = 'claude') {
-	const root = projectRoot(input);
+/** @param {string} dir */
+function hasJournal(dir) {
+	return ['.claude', '.agents'].some((d) => fs.existsSync(path.join(dir, d, 'journal.config.json'))) || fs.existsSync(path.join(dir, lib.CLOUD_RUNTIME_DIR, 'journal.mjs'));
+}
+
+/**
+ * A session opened above several repos (Claude Code cloud with several repositories): the journaled
+ * repos right under that folder. Empty when the session belongs to one repo.
+ * @param {any} [input] @returns {string[]}
+ */
+function workspaceRepos(input) {
+	const dir = path.resolve(process.env.CLAUDE_PROJECT_DIR || input?.cwd || process.cwd());
+	if (gitRoot(dir) || hasJournal(dir)) return [];
+	try {
+		return fs
+			.readdirSync(dir)
+			.sort()
+			.map((n) => path.join(dir, n))
+			.filter((d) => fs.existsSync(path.join(d, '.git')) && hasJournal(d));
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * The repo a CLI command is about: `--repo`, the launch folder's, the current folder's, the one this
+ * committed runtime sits in, or the workspace's only one.
+ * @param {string | undefined} repo @returns {string}
+ */
+function cliRoot(repo) {
+	if (repo) {
+		const dir = path.resolve(repo);
+		const top = fs.existsSync(dir) ? gitRoot(dir) : null;
+		if (!top) throw new Error(`--repo: not a git repository: ${dir}`);
+		return top;
+	}
+	const launch = process.env.CLAUDE_PROJECT_DIR;
+	if (launch && (gitRoot(launch) || hasJournal(launch))) return projectRoot();
+	const here = gitRoot(process.cwd());
+	if (here) return here;
+	const own = path.resolve(import.meta.dirname, '..', '..');
+	if (path.basename(import.meta.dirname) === 'journal-runtime' && gitRoot(own)) return own;
+	const repos = workspaceRepos();
+	if (repos.length > 1) throw new Error(`several repositories here, pass --repo <path>: ${repos.join(', ')}`);
+	return repos[0] ?? projectRoot();
+}
+
+/** @param {any} [input] @param {Agent} [agent] @param {string} [forcedRoot] */
+function context(input, agent = 'claude', forcedRoot) {
+	const root = forcedRoot ?? projectRoot(input);
 	const configDir = configDirFor(root, agent);
 	errorConfigDir = configDir;
 	const config = loadConfig(root, configDir);
@@ -146,15 +193,21 @@ function isDiscarded(ctx, sessionId) {
 	return lib.parseDiscarded(read(discardedPath(ctx))).includes(sessionId);
 }
 
-/** @param {Ctx} ctx @param {string} sessionId @param {boolean} discarded */
+/** @param {Ctx} ctx @param {string} sessionId @param {boolean} discarded @returns {boolean} changed */
 function markDiscarded(ctx, sessionId, discarded) {
 	const file = discardedPath(ctx);
 	const prev = read(file);
-	if (!discarded && !prev) return;
+	if (!discarded && !prev) return false;
 	const next = lib.setDiscarded(prev, sessionId, discarded);
-	if (next === prev) return;
+	if (next === prev) return false;
 	if (next) write(file, next);
 	else fs.rmSync(file, { force: true });
+	return true;
+}
+
+/** What was typed while paused or discarded must not come back through a later sync. @param {Ctx} ctx @param {string} name @param {string} sid */
+function markResumed(ctx, name, sid) {
+	appendBlock(path.join(ctx.dir, name), lib.resumedMarker(sid, new Date().toISOString()));
 }
 
 /** @param {string} file */
@@ -246,6 +299,144 @@ function sessionFrom(args) {
 	const sid = takeFlag(args, '--session') ?? process.env.CLAUDE_CODE_SESSION_ID ?? process.env.ANTIGRAVITY_CONVERSATION_ID;
 	if (!sid) throw new Error('unknown session: pass --session <id> (or run from Claude Code / Antigravity, which set CLAUDE_CODE_SESSION_ID / ANTIGRAVITY_CONVERSATION_ID)');
 	return sid;
+}
+
+// ─── Sync from the transcript ─────────────────────────────────────────────────
+
+/** @param {string} sid */
+function transcriptOf(sid) {
+	const base = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+	try {
+		return fs.readdirSync(base).map((d) => path.join(base, d, `${sid}.jsonl`)).find((f) => fs.existsSync(f));
+	} catch {
+		return undefined;
+	}
+}
+
+/** Answered questions and the last approved plan of a turn. @param {Ctx} ctx @param {any[]} turn */
+function turnDecisions(ctx, turn) {
+	/** @type {Map<string, any>} */
+	const results = new Map();
+	for (const e of turn) {
+		if (e.type !== 'user' || !Array.isArray(e.message?.content)) continue;
+		for (const b of e.message.content) if (b?.type === 'tool_result') results.set(b.tool_use_id, { block: b, entry: e });
+	}
+	const questions = [];
+	let plan = '';
+	for (const b of turn.flatMap((e) => (e.type === 'assistant' && !e.isSidechain ? (e.message?.content ?? []) : []))) {
+		const r = b?.type === 'tool_use' ? results.get(b.id) : null;
+		if (!r || r.block.is_error) continue;
+		if (b.name === 'AskUserQuestion') questions.push(lib.renderQuestions(b.input, r.entry.toolUseResult ?? (typeof r.block.content === 'string' ? r.block.content : ''), ctx.labels));
+		if (b.name === 'ExitPlanMode') plan = r.entry.toolUseResult?.plan ?? b.input?.plan ?? plan;
+	}
+	return { questions: questions.filter(Boolean), plan };
+}
+
+/**
+ * Brings the session's journals up to date from its transcript, by appending only. Each turn goes to
+ * the repo(s) it is about. The last turn stays open (prompt without reply) unless `done`.
+ * @param {Ctx[]} ctxs journaled repos @param {string} sid @param {string | undefined} transcript
+ * @param {{ done?: boolean, lastMessage?: string, current?: string[] }} [o] `current`: roots the last turn belongs to for sure
+ */
+function syncSession(ctxs, sid, transcript, o = {}) {
+	const turns = lib.splitTurns(readTranscript(transcript));
+	if (!turns.length) return;
+	const own = ctxs.map((ctx) => {
+		const name = findJournal(ctx, sid);
+		return name ? read(path.join(ctx.dir, name)) : '';
+	});
+	// Paused or discarded in one repo: the same conversation must not leak into another one.
+	if (ctxs.some((ctx, i) => isDiscarded(ctx, sid) || lib.isPaused(own[i], sid))) return;
+	const since = Math.max(0, ...own.map((c) => lib.resumedAt(c, sid)));
+	const targets = lib.assignTurns(turns, ctxs.map((c) => c.root), o.current);
+	for (const ctx of ctxs) {
+		try {
+			syncRepo(ctx, sid, turns, targets.map((t) => t.includes(ctx.root)), since, o);
+		} catch (err) {
+			logError(ctx.root, err, { cmd: 'sync', session: sid });
+		}
+	}
+}
+
+/** @param {Ctx} ctx @param {string} sid @param {lib.Turn[]} turns @param {boolean[]} mine @param {number} since @param {{ done?: boolean, lastMessage?: string }} o */
+function syncRepo(ctx, sid, turns, mine, since, o) {
+	const prompts = turns.map((t) => lib.redactSecrets(t.text, ctx.config.redact));
+	const existing = findJournal(ctx, sid);
+	const last = existing ? lib.locatePrompts(read(path.join(ctx.dir, existing)), prompts, sid).findLastIndex((at) => at !== -1) : -1;
+	let name = existing;
+	for (let i = Math.max(0, last); i < turns.length; i++) {
+		const turn = turns[i];
+		if (i !== last) {
+			if (!mine[i] || turn.at < since || lib.isJournalCommand(turn.text)) continue;
+			name ??= ensureJournal(ctx, sid);
+			const text = turn.image ? `${prompts[i]}\n\n_[${ctx.labels.image}]_` : prompts[i];
+			const file = path.join(ctx.dir, name);
+			appendBlock(file, lib.renderPrompt(text, lib.needsSeparator(read(file))));
+		}
+		const closing = i === turns.length - 1;
+		if (name && (!closing || o.done)) name = closeTurn(ctx, name, prompts[i], turn, sid, closing ? o.lastMessage : undefined);
+	}
+}
+
+/**
+ * Appends what the journal lacks of a finished turn: questions, plan, reply. A reply already there
+ * (Stop hook, earlier sync) is only completed with what came after it.
+ * @param {Ctx} ctx @param {string} name @param {string} prompt @param {lib.Turn} turn @param {string} sid @param {string} [lastMessage]
+ * @returns {string} the journal's name (an approved plan may rename it)
+ */
+function closeTurn(ctx, name, prompt, turn, sid, lastMessage) {
+	let file = path.join(ctx.dir, name);
+	const from = Math.max(0, lib.locatePrompts(read(file), [prompt], sid)[0]);
+	const written = () => read(file).slice(from);
+	const { questions, plan } = turnDecisions(ctx, turn.entries);
+	for (const q of questions) if (!written().includes(q)) appendBlock(file, q);
+	const planFile = planOf(ctx, name);
+	if (plan && !(planFile && read(path.join(ctx.dir, planFile)).includes(lib.normalizeText(plan).normalize('NFC')))) {
+		name = recordPlan(ctx, name, plan) ?? name;
+		file = path.join(ctx.dir, name);
+	}
+	let blocks = redactBlocks(ctx, lib.reconcileLastMessage(lib.extractAssistantBlocks(turn.entries, ctx.verbosity), lastMessage, ctx.verbosity));
+	const pending = lib.hasPendingReply(read(file));
+	if (!pending) {
+		const known = blocks.findLastIndex((b) => b.type === 'text' && written().includes(lib.demoteHeadings(lib.escapeMarkers(lib.normalizeText(b.text)))));
+		blocks = blocks.slice(known + 1);
+		if (!blocks.some((b) => b.type === 'text')) return name;
+	}
+	const used = lib.turnModels(turn.entries);
+	const usage = ctx.config.usage === false ? '' : lib.renderUsageLine({ phase: 'end', models: used.models, effort: used.effort }, ctx.labels);
+	const ts = turn.entries.findLast((e) => e.type === 'assistant' && e.timestamp)?.timestamp;
+	const interrupted = turn.entries.some((e) => e.type === 'user' && /\[Request interrupted/.test(JSON.stringify(e.message?.content ?? '')));
+	appendBlock(file, lib.renderReply({ time: lib.localTime(ts ? new Date(ts) : new Date()), blocks, files: lib.turnTouchedFiles(turn.entries, ctx.root, ctx.excludeDirs), interrupted: interrupted && blocks.length > 0, labels: ctx.labels, usage }));
+	return name;
+}
+
+/** Hooks of a session opened above several repos. Prompts and tools need nothing: Stop reads them in the transcript. @param {string} cmd @param {string[]} repos @param {any} input */
+function hookWorkspace(cmd, repos, input) {
+	const ctxs = repos.map((r) => context(input, 'claude', r));
+	const sid = input?.session_id;
+	if (cmd === 'session') process.stdout.write(`Journal auto actif, un journal par dépôt concerné : ${repos.map((r) => path.basename(r)).join(', ')}.\n`);
+	if (!sid) return;
+	const transcript = input.transcript_path ?? transcriptOf(sid);
+	if (cmd === 'stop') {
+		syncSession(ctxs, sid, transcript, { done: true, lastMessage: input.last_assistant_message });
+		for (const ctx of ctxs) {
+			const name = isDiscarded(ctx, sid) ? null : findJournal(ctx, sid);
+			if (name && !lib.isPaused(read(path.join(ctx.dir, name)), sid)) startAutoTitle(ctx, sid, name);
+		}
+	} else if (cmd === 'precommit') {
+		const command = String(input?.tool_input?.command ?? '');
+		if (!lib.isGitCommit(command)) return;
+		const here = ctxs.filter((ctx) => commitsHere(ctx, command, input?.cwd));
+		if (!here.length) return;
+		syncSession(ctxs, sid, transcript, { current: here.map((c) => c.root) });
+		const reasons = here.map((ctx) => precommitReason(ctx, { command, cwd: input?.cwd, sid })).filter(Boolean);
+		if (reasons.length) denyTool(reasons.join('\n\n'));
+	}
+}
+
+/** @param {string} reason */
+function denyTool(reason) {
+	process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
 }
 
 // ─── Hooks ────────────────────────────────────────────────────────────────────
@@ -565,7 +756,7 @@ function commitsHere(ctx, command, cwd) {
 /** @param {Ctx} ctx @param {any} input */
 function hookPrecommit(ctx, input) {
 	const reason = precommitReason(ctx, { command: String(input?.tool_input?.command ?? ''), cwd: input?.cwd, sid: input?.session_id });
-	if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+	if (reason) denyTool(reason);
 }
 
 /**
@@ -721,6 +912,54 @@ function cmdStatus(ctx, args) {
 	process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }
 
+/**
+ * Repos whose journals a CLI sync may write: all those of the workspace, the turns being shared out
+ * between them, or just this one.
+ * @param {Ctx} ctx
+ */
+function syncContexts(ctx) {
+	const repos = workspaceRepos();
+	const others = repos.filter((r) => samePath(r) !== samePath(ctx.root));
+	return { workspace: repos.length > 0, ctxs: [ctx, ...others.map((r) => context(undefined, ctx.agent, r))] };
+}
+
+/** Catches the journals up with the transcript (no hooks in this session). The turn in progress keeps its reply for the next sync. @param {Ctx} ctx @param {string[]} args */
+function cmdSync(ctx, args) {
+	const transcriptArg = takeFlag(args, '--transcript');
+	const sid = sessionFrom(args);
+	const transcript = transcriptArg ?? transcriptOf(sid);
+	if (!transcript || !fs.existsSync(transcript)) throw new Error(`transcript not found for session ${sid}: pass --transcript <file.jsonl>`);
+	const { ctxs } = syncContexts(ctx);
+	syncSession(ctxs, sid, transcript, { current: [ctx.root] });
+	const names = ctxs.flatMap((c) => findJournal(c, sid) ? [path.relative(process.cwd(), path.join(c.dir, /** @type {string} */ (findJournal(c, sid))))] : []);
+	process.stdout.write(`${names.join('\n') || '(nothing to journal)'}\n`);
+}
+
+/**
+ * Appends a dated synthesis (markdown on stdin) at the end of the session's journal. Without hooks
+ * (session above several repos, or `--sync`), the exchanges are caught up first.
+ * @param {Ctx} ctx @param {string[]} args
+ */
+function cmdNote(ctx, args) {
+	const forced = args.includes('--sync');
+	const transcriptArg = takeFlag(args, '--transcript');
+	const sid = sessionFrom(args);
+	const body = readStdin().trim();
+	if (!body) throw new Error('usage: note [--repo <path>] [--sync] < synthesis.md');
+	if (isDiscarded(ctx, sid)) throw new Error('this session is discarded: resume it first');
+	const { ctxs, workspace } = syncContexts(ctx);
+	if (workspace || forced) {
+		const transcript = transcriptArg ?? transcriptOf(sid);
+		if (!transcript || !fs.existsSync(transcript)) throw new Error(`transcript not found for session ${sid}: pass --transcript <file.jsonl>`);
+		syncSession(ctxs, sid, transcript, { current: [ctx.root] });
+	}
+	const name = ensureJournal(ctx, sid);
+	const block = lib.renderNote(lib.redactSecrets(body, ctx.config.redact), `${lib.localDate()} ${lib.localTime()}`);
+	appendBlock(path.join(ctx.dir, name), block);
+	const plan = planOf(ctx, name);
+	process.stdout.write(`Journal: ${rel(ctx, name)}\n${plan ? `Plan: ${rel(ctx, plan)}\n` : ''}`);
+}
+
 /** @param {Ctx} ctx @param {string[]} args */
 function cmdRename(ctx, args) {
 	const sid = sessionFrom(args);
@@ -728,8 +967,9 @@ function cmdRename(ctx, args) {
 	const title = args.join(' ').trim();
 	if (!title) throw new Error('usage: rename <title> [--slug <slug>]');
 	// Naming a journal is an explicit request to keep one: it lifts a previous discard.
-	markDiscarded(ctx, sid, false);
+	const lifted = markDiscarded(ctx, sid, false);
 	const name = ensureJournal(ctx, sid);
+	if (lifted) markResumed(ctx, name, sid);
 	const next = renameJournal(ctx, name, title, slug ? lib.slugify(slug, 99) : undefined);
 	process.stdout.write(`${rel(ctx, next)}\n`);
 }
@@ -744,7 +984,7 @@ function cmdUse(ctx, args) {
 	const loose = matches.length ? matches : names.filter((n) => n.includes(query));
 	if (loose.length !== 1) throw new Error(loose.length ? `ambiguous: ${loose.join(', ')}` : `no journal matches "${query}"`);
 	const target = loose[0];
-	markDiscarded(ctx, sid, false);
+	const lifted = markDiscarded(ctx, sid, false);
 	const current = findJournal(ctx, sid);
 	if (current === target) return void process.stdout.write(`${rel(ctx, target)}\n`);
 	const targetFile = path.join(ctx.dir, target);
@@ -760,6 +1000,7 @@ function cmdUse(ctx, args) {
 	// A second session joining makes it a feature journal: an auto title is now the agreed one.
 	write(targetFile, lib.setAutoTitled(lib.attachSessionToHeader(read(targetFile), { sessionId: sid, date, machine: machine(), labels: ctx.labels }), false));
 	appendBlock(targetFile, draftBody || lib.renderSessionHeading({ date, sessionId: sid, machine: machine(), labels: ctx.labels }));
+	if (lifted) markResumed(ctx, target, sid);
 	process.stdout.write(`${rel(ctx, target)}\n`);
 }
 
@@ -768,13 +1009,14 @@ function cmdPause(ctx, args, pause) {
 	const sid = sessionFrom(args);
 	// Pausing a discarded session would recreate a draft only to hold the pause marker.
 	if (pause && isDiscarded(ctx, sid)) return void process.stdout.write('discarded: nothing is journaled for this session (resume to undo)\n');
-	if (!pause) markDiscarded(ctx, sid, false);
+	const lifted = !pause && markDiscarded(ctx, sid, false);
 	const name = ensureJournal(ctx, sid);
 	const file = path.join(ctx.dir, name);
 	const content = read(file);
 	const marker = lib.pausedMarker(sid);
 	if (pause && !content.includes(marker)) appendBlock(file, marker);
 	if (!pause) write(file, content.replace(new RegExp(`\\n*${marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\n?`, 'g'), '\n'));
+	if (lifted || (!pause && content.includes(marker))) markResumed(ctx, name, sid);
 	process.stdout.write(`${pause ? 'paused' : 'resumed'}: ${rel(ctx, name)}\n`);
 }
 
@@ -878,10 +1120,12 @@ function cmdBackfill(ctx, args) {
 	const sid = entries.find((e) => e.sessionId)?.sessionId;
 	if (!sid) throw new Error('transcript has no sessionId');
 	const existing = findJournal(ctx, sid);
-	if (existing && !force) throw new Error(`already journaled: ${rel(ctx, existing)} (--force to overwrite)`);
+	if (existing && !force) throw new Error(`already journaled: ${rel(ctx, existing)} (use sync to append what is missing; --force rebuilds the whole file)`);
 	// A synthesis written by /journal note (or any manual edit) after the last transcript reply is
 	// not reconstructible from the transcript — regenerating must not silently drop it.
-	const extras = existing ? lib.trailingExtras(read(path.join(ctx.dir, existing))) : '';
+	const before = existing ? read(path.join(ctx.dir, existing)) : '';
+	const extras = lib.trailingExtras(before);
+	const lastReply = before.lastIndexOf(lib.REPLY_MARKER);
 	const firstTs = entries.find((e) => e.timestamp)?.timestamp;
 	const date = lib.localDate(firstTs ? new Date(firstTs) : new Date());
 	const m = entries.find((e) => e.entrypoint)?.entrypoint?.includes('remote') ? 'web' : machine();
@@ -895,7 +1139,12 @@ function cmdBackfill(ctx, args) {
 
 	const idx = [];
 	for (let i = 0; i < entries.length; i++) if (lib.userPromptText(entries[i])) idx.push(i);
-	const chunks = [];
+	// The other syntheses go back after the exchange they followed (one kept in the header sums up the latest).
+	const places = lib.locatePrompts(before, idx.map((i) => lib.redactSecrets(lib.userPromptText(entries[i]), ctx.config.redact)), sid);
+	const notes = lib.journalNotes(before)
+		.filter((n) => n.header || lastReply === -1 || n.at < lastReply)
+		.map((n) => ({ text: n.header ? n.text.replace(/^## Synthèse/, () => `### Synthèse · ${lib.localDate()}`) : n.text, turn: places.findLastIndex((at) => at !== -1 && (n.header || at < n.at)) }));
+	const chunks = notes.filter((n) => n.turn === -1).map((n) => n.text);
 	let approvedPlan = '';
 	for (let k = 0; k < idx.length; k++) {
 		const promptEntry = entries[idx[k]];
@@ -927,6 +1176,7 @@ function cmdBackfill(ctx, args) {
 		const used = lib.turnModels(turn);
 		const usage = ctx.config.usage === false ? '' : lib.renderUsageLine({ phase: 'end', models: used.models, effort: used.effort }, ctx.labels);
 		chunks.push(lib.renderReply({ time: lib.localTime(lastTs ? new Date(lastTs) : new Date()), blocks, files: lib.turnTouchedFiles(turn, ctx.root, ctx.excludeDirs), interrupted: interrupted && blocks.length > 0, labels: ctx.labels, usage }));
+		chunks.push(...notes.filter((n) => n.turn === k).map((n) => n.text));
 	}
 
 	const featureTitle = title ?? (approvedPlan ? planTitle(approvedPlan) : `${ctx.labels.draft} ${sid.slice(0, 8)}`);
@@ -988,6 +1238,8 @@ const HELP = `journal.mjs — Claude Code conversation journal (github.com/appyn
 
 Hooks (JSON on stdin): session | prompt | stop | tool | precommit   [--agent claude|antigravity]
 CLI:
+  note [--sync]               appends a dated synthesis (markdown on stdin) to the session's journal
+  sync                        appends the exchanges missing from the journal(s), read from the transcript
   status                      journal/plan/verbosity of the current session (JSON)
   rename <title> [--slug s]   renames the session's journal (date + NNN kept)
   use <slug>                  attaches the session to an existing journal
@@ -998,7 +1250,8 @@ CLI:
   backfill <transcript.jsonl> [--title t] [--slug s] [--verbosity v] [--force]
   autotitle                   names the session's draft with a model-suggested title (autoTitle in the config)
   dump <event>               diagnostic hook: saves payload/env/transcript to .agents/journal-dump/
-Common options: --session <id> (default: $CLAUDE_CODE_SESSION_ID or $ANTIGRAVITY_CONVERSATION_ID), --agent claude|antigravity
+Common options: --session <id> (default: $CLAUDE_CODE_SESSION_ID or $ANTIGRAVITY_CONVERSATION_ID), --agent claude|antigravity,
+  --repo <path> (session opened above several repos; default: the current folder's), --transcript <file.jsonl> (note, sync)
 `;
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
@@ -1040,6 +1293,15 @@ async function main() {
 			process.stdout.write(`${JSON.stringify(cmd === 'precommit' && out.decision !== 'deny' ? { decision: 'allow' } : out)}\n`);
 			return;
 		}
+		const repos = workspaceRepos(input);
+		if (repos.length) {
+			try {
+				hookWorkspace(cmd, repos, input);
+			} catch (err) {
+				logError(repos[0], err, { cmd, session: input.session_id });
+			}
+			return;
+		}
 		const ctx = context(input, agent);
 		try {
 			const sid = /** @type {any} */ (input).session_id;
@@ -1054,9 +1316,29 @@ async function main() {
 		}
 		return;
 	}
-	const ctx = context(undefined, detectAgent(agentFlag));
+	if (cmd === 'help' || cmd === '--help') return void process.stdout.write(HELP);
+	/** @type {Ctx} */
+	let ctx;
 	try {
-		if (cmd === 'status') cmdStatus(ctx, args);
+		ctx = context(undefined, detectAgent(agentFlag), cliRoot(takeFlag(args, '--repo')));
+	} catch (err) {
+		process.stderr.write(`journal: ${err instanceof Error ? err.message : String(err)}\n`);
+		process.exitCode = 1;
+		return;
+	}
+	try {
+		// Pausing, resuming or discarding is about the conversation, whichever repos it reaches.
+		if (['pause', 'resume', 'discard'].includes(cmd)) {
+			const sid = sessionFrom([...args]);
+			for (const other of syncContexts(ctx).ctxs.slice(1)) {
+				if (cmd === 'discard' ? !findJournal(other, sid) : cmd === 'resume' ? !isDiscarded(other, sid) && !lib.isPaused(read(path.join(other.dir, findJournal(other, sid) ?? '')), sid) : !findJournal(other, sid)) continue;
+				if (cmd === 'discard') cmdDiscard(other, [...args]);
+				else cmdPause(other, [...args], cmd === 'pause');
+			}
+		}
+		if (cmd === 'note') cmdNote(ctx, args);
+		else if (cmd === 'sync') cmdSync(ctx, args);
+		else if (cmd === 'status') cmdStatus(ctx, args);
 		else if (cmd === 'rename') cmdRename(ctx, args);
 		else if (cmd === 'use') cmdUse(ctx, args);
 		else if (cmd === 'pause') cmdPause(ctx, args, true);

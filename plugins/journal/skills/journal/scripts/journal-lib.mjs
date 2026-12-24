@@ -59,6 +59,15 @@ export function sessionMarker(sessionId) {
 export function pausedMarker(sessionId) {
 	return `<!-- journal:paused ${sessionId} -->`;
 }
+/** End of a pause or discard: the prompts typed before it that aren't in the journal must stay out of it. @param {string} sessionId @param {string} iso */
+export function resumedMarker(sessionId, iso) {
+	return `<!-- journal:resumed ${sessionId} ${iso} -->`;
+}
+/** Latest resume of the session, epoch ms (0 = never paused). @param {string} content @param {string} sessionId */
+export function resumedAt(content, sessionId) {
+	const all = [...content.matchAll(/<!-- journal:resumed (\S+) (\S+) -->/g)].filter((m) => m[1] === sessionId).map((m) => Date.parse(m[2]) || 0);
+	return Math.max(0, ...all);
+}
 export const TURN_MARKER = '<!-- journal:turn -->';
 export const REPLY_MARKER = '<!-- journal:reply -->';
 /** A title suggested by a model, not chosen: the journal stays provisional (a plan or `/journal <title>` replaces it, discard deletes it). */
@@ -183,6 +192,8 @@ export function cleanPrompt(raw) {
 	text = normalizeText(text);
 	if (!text) return '';
 	if (/^\[Request interrupted/.test(text)) return '';
+	// Context compaction: a summary written by the harness, in the middle of a turn.
+	if (/^This session is being continued from a previous conversation that ran out of context/.test(text)) return '';
 	if (/^<(local-command-|task-notification|command-message)/.test(text)) return '';
 	const cmd = text.match(/^<command-name>([^<]*)<\/command-name>/);
 	if (cmd) {
@@ -688,7 +699,7 @@ export function parseTranscript(jsonl) {
 
 /** @param {any} entry @returns {string} cleaned prompt, '' when the entry is not something the user typed */
 export function userPromptText(entry) {
-	if (!entry || entry.type !== 'user' || entry.isMeta || entry.isSidechain) return '';
+	if (!entry || entry.type !== 'user' || entry.isMeta || entry.isSidechain || entry.isCompactSummary) return '';
 	// origin.kind is 'human' for a real prompt; absent for most tool-result entries (already
 	// filtered below by the tool_result check); anything else (e.g. 'task-notification') is not typed input.
 	if (entry.origin?.kind && entry.origin.kind !== 'human') return '';
@@ -846,6 +857,119 @@ export function turnTouchedFiles(turn, projectDir, excludeDirs = []) {
 		}
 	}
 	return [...out];
+}
+
+// ─── Sync from the transcript ─────────────────────────────────────────────────
+// A session opened above several repos (Claude Code cloud with several repositories) has no per-repo
+// hooks, and one conversation may concern several journals. The journal is then brought up to date
+// from the transcript, by appending only: what is already in the file is recognised, never rewritten.
+
+/** @typedef {{ text: string, image: boolean, at: number, entries: any[] }} Turn */
+
+/** The typed prompts of a transcript, each with the entries up to the next one. @param {any[]} entries @returns {Turn[]} */
+export function splitTurns(entries) {
+	const idx = promptIndexes(entries);
+	return idx.map((i, k) => ({ text: userPromptText(entries[i]), image: userPromptHasImage(entries[i]), at: Date.parse(entries[i].timestamp ?? '') || 0, entries: entries.slice(i + 1, idx[k + 1] ?? entries.length) }));
+}
+
+/**
+ * Where each prompt stands in the journal (-1 = not there), in order: a repeated prompt
+ * ("continue") only matches after the previous one.
+ * @param {string} content @param {string[]} prompts redacted prompts @param {string} sessionId
+ */
+export function locatePrompts(content, prompts, sessionId) {
+	const heading = content.search(new RegExp(`^## .* · ${sessionId.slice(0, 8)} \\(`, 'm'));
+	let from = Math.max(0, heading);
+	return prompts.map((p) => {
+		const quote = `\n\n${quotePrompt(escapeMarkers(p))}\n`;
+		for (let at = content.indexOf(quote, from); at !== -1; at = content.indexOf(quote, at + 1)) {
+			const end = at + quote.length;
+			// Followed by another `>` line, it is only the start of a longer prompt.
+			if (content[end] === '>') continue;
+			from = end - 1;
+			return at + 2;
+		}
+		return -1;
+	});
+}
+
+/** @param {string} text @param {string} name */
+function mentions(text, name) {
+	return text.match(new RegExp(`(?<![\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'g'))?.length ?? 0;
+}
+
+/**
+ * Which of the workspace's repos a turn is about: those it edited or committed in; else the one its
+ * tools worked in most; else the ones the prompt names. Empty = the turn doesn't say.
+ * @param {Turn} turn @param {string[]} repos absolute paths @returns {string[]}
+ */
+export function turnRepos(turn, repos) {
+	if (repos.length < 2) return repos;
+	const p = looksWindows(repos[0]) ? path.win32 : path.posix;
+	const repoOf = (/** @type {string} */ file) =>
+		repos.find((r) => {
+			const rel = p.relative(r, file);
+			return !rel || (rel !== '..' && !rel.startsWith(`..${p.sep}`) && !p.isAbsolute(rel));
+		});
+	/** @type {Set<string>} */
+	const written = new Set();
+	/** @type {Map<string, number>} */
+	const seen = new Map();
+	const count = (/** @type {string | undefined} */ r, n = 1) => r && n && seen.set(r, (seen.get(r) ?? 0) + n);
+	for (const e of turn.entries) {
+		if (e?.type !== 'assistant') continue;
+		for (const b of e.message?.content ?? []) {
+			if (b?.type !== 'tool_use') continue;
+			const cwd = e.cwd ?? p.dirname(repos[0]);
+			const file = b.input?.file_path ?? b.input?.notebook_path;
+			if (file && /^(Edit|Write|MultiEdit|NotebookEdit)$/.test(b.name)) {
+				const r = repoOf(p.resolve(cwd, file));
+				if (r) written.add(r);
+			}
+			if (typeof b.input?.command === 'string') {
+				for (const parts of commitDirs(b.input.command)) {
+					const r = parts && repoOf(p.resolve(cwd, ...parts));
+					if (r) written.add(r);
+				}
+			}
+			count(repoOf(cwd));
+			const input = JSON.stringify(b.input ?? {});
+			for (const r of repos) count(r, mentions(input, p.basename(r)));
+		}
+	}
+	if (written.size) return repos.filter((r) => written.has(r));
+	if (seen.size) return [/** @type {[string, number]} */ ([...seen].sort((a, b) => b[1] - a[1])[0])[0]];
+	return repos.filter((r) => mentions(turn.text, p.basename(r)));
+}
+
+/**
+ * Repos of each turn: a turn that doesn't say follows the previous one, the first ones follow the
+ * first that does.
+ * @param {Turn[]} turns @param {string[]} repos @param {string[]} [current] known repos of the last turn (it is committing there)
+ * @returns {string[][]}
+ */
+export function assignTurns(turns, repos, current = []) {
+	const own = turns.map((t, i) => (i === turns.length - 1 ? [...new Set([...current, ...turnRepos(t, repos)])] : turnRepos(t, repos)));
+	let last = own.find((r) => r.length) ?? [];
+	return own.map((r) => (last = r.length ? r : last));
+}
+
+/** @param {string} body @param {string} stamp `YYYY-MM-DD HH:mm` */
+export function renderNote(body, stamp) {
+	const text = escapeMarkers(normalizeText(body)).replace(/^#{1,6}\s+Synth[^\n]*\n+/i, '');
+	return `### Synthèse · ${stamp}\n\n${text}`;
+}
+
+/**
+ * Syntheses of a journal with their position, whatever wrote them: the `### Synthèse · …` blocks
+ * after an exchange, or a `## Synthèse` section kept above the first session.
+ * @param {string} content @returns {{ at: number, text: string, header: boolean }[]}
+ */
+export function journalNotes(content) {
+	const out = [];
+	const re = new RegExp(`^(#{2,3}) Synthèse\\b[\\s\\S]*?(?=\\n+(?:${SEPARATOR}$|<!-- journal:|\\*\\*[^*\\n]+\\*\\* · \\d{2}:\\d{2}|#{2,3} (?:Synthèse|Session)\\b)|(?![\\s\\S]))`, 'gm');
+	for (const m of content.matchAll(re)) out.push({ at: m.index ?? 0, text: m[0].trim(), header: m[1] === '##' });
+	return out;
 }
 
 // ─── Verbosity ────────────────────────────────────────────────────────────────
@@ -1145,6 +1269,36 @@ const CLOUD_HOOKS = /** @type {const} */ ([
 /** @param {string} sub */
 export function cloudHookCommand(sub) {
 	return `if [ "$CLAUDE_CODE_REMOTE" = "true" ]; then node "$CLAUDE_PROJECT_DIR/${CLOUD_RUNTIME_DIR}/journal.mjs" ${sub}; fi`;
+}
+
+/**
+ * A cloud session with several repos starts above the clones and reads none of their hooks. This
+ * setup script declares them in the VM's user settings instead. The runtime is looked up when a hook
+ * fires (setup may run before the clones, and its result is cached), and only one level below the
+ * launch folder: in a single-repo session it finds nothing, so nothing is journaled twice.
+ * `hookWorkspace` in the file = a runtime recent enough (1.5.6).
+ */
+export function cloudSetupSnippet() {
+	/** @type {Record<string, any[]>} */
+	const hooks = {};
+	for (const [event, matcher, sub] of CLOUD_HOOKS) {
+		const command = `f=$(grep -ls hookWorkspace "$CLAUDE_PROJECT_DIR"/*/${CLOUD_RUNTIME_DIR}/journal.mjs | head -n 1); if [ "$CLAUDE_CODE_REMOTE" = "true" ] && [ -n "$f" ]; then node "$f" ${sub}; fi`;
+		hooks[event] = [{ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command, timeout: 30 }] }];
+	}
+	return [
+		"cat > /tmp/journal-hooks.json <<'EOF'",
+		JSON.stringify(hooks, null, 2),
+		'EOF',
+		"node - <<'EOF'",
+		"const fs = require('fs'), dir = require('os').homedir() + '/.claude', file = dir + '/settings.json';",
+		"const hooks = JSON.parse(fs.readFileSync('/tmp/journal-hooks.json', 'utf8'));",
+		"const s = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};",
+		's.hooks ??= {};',
+		"for (const [e, g] of Object.entries(hooks)) s.hooks[e] = [...(s.hooks[e] ?? []).filter((x) => !JSON.stringify(x).includes('hookWorkspace')), ...g];",
+		'fs.mkdirSync(dir, { recursive: true });',
+		"fs.writeFileSync(file, JSON.stringify(s, null, 2) + '\\n');",
+		'EOF',
+	].join('\n');
 }
 
 /** @param {any} h */

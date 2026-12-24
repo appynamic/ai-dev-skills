@@ -1,7 +1,7 @@
 ---
 name: journal
 description: Automatic dev journal in docs/journals (prompts, questions/answers, plan, Claude's replies, written by hooks). Use to name the session's journal, write the synthesis, set verbosity, pause, resume a journal on another machine, search past journals, or set up the journal in a project. Use when the user types /journal, when the user explicitly asks Claude to commit in a repo where the journal is installed (never on Claude's own initiative), and when asked what was decided in a past session.
-argument-hint: "[title | note | use <slug> | verbosity <final|text|text+tools> [--web] | pause | resume | discard | search <words> | last [N] | status | init]"
+argument-hint: "[title | note | sync | use <slug> | verbosity <final|text|text+tools> [--web] | pause | resume | discard | search <words> | last [N] | status | init]"
 allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/skills/journal/scripts/journal.mjs":*) Bash(node "${CLAUDE_PLUGIN_ROOT}/skills/journal/scripts/install.mjs":*) Bash(git diff:*) Bash(git log:*) Bash(git status:*) Read Grep Glob Edit
 ---
 
@@ -23,6 +23,7 @@ Take the first word of the arguments:
 | --- | --- |
 | *(empty)* or `status` | `journal.mjs status`, then say in one line: journal, plan, draft / auto title / named, verbosity. |
 | `note` | Write the synthesis (see "Synthesis"). |
+| `sync` | `journal.mjs sync`. Appends the exchanges missing from the journal, read from the transcript. Only for a session without hooks (see "Several repositories"). |
 | `use <slug>` | `journal.mjs use <slug>`. Attaches the session to an existing journal — continuing a feature started in another session or on another machine. |
 | `verbosity <level> [--web]` | `journal.mjs verbosity <level> [--web]`. Levels: `final` (last message only), `text` (all your text), `text+tools` (text + one line per tool group). `--web` sets the level used on Claude Code web. Takes effect next turn. |
 | `pause` / `resume` | `journal.mjs pause` / `resume`. Nothing is journaled while paused. |
@@ -56,11 +57,10 @@ Write it on `/journal note`, and **always before a commit you make yourself**.
 
 1. `journal.mjs status`: journal and plan paths.
 2. `git add` the commit's files if not staged yet, then `journal.mjs table`: markdown table of staged files.
-3. Append to the end of the journal (Edit, end of file only; never touch anything above — in Antigravity, `replace_file_content` on the last line, never `write_to_file`, which rewrites the whole file):
+3. Pipe the synthesis to `journal.mjs note`: it adds the `### Synthèse · date` heading and **appends** it at the end of the journal. Never edit the file for that, never replace an earlier synthesis, never keep one in the header:
 
-   ```md
-   ### Synthèse · YYYY-MM-DD HH:mm
-
+   ```bash
+   node "<journal.mjs>" note <<'EOF'
    Résumé : one paragraph, factual, past tense: what was done and why.
    Décisions : the choices made and why (one line each).
    Suites : what's left to do or verify.
@@ -68,10 +68,21 @@ Write it on `/journal note`, and **always before a commit you make yourself**.
    | Fichier | Changement |
    | --- | --- |
    | `path` | modified — what changed, briefly |
+   EOF
    ```
 
    Fill in the "Changement" column of the table produced by `table` with a few words per file.
 4. Cover what happened since the previous synthesis, not the whole session.
+
+## Several repositories in one session (Claude Code cloud)
+
+A cloud session with several repositories starts **above** the clones: no repo hook is loaded, unless the environment's setup script declares them (`install.mjs --cloud-snippet` prints it). The journal then comes from the transcript, by appending only, and each turn goes to the repo it is about.
+
+- Before each commit, from the repo you commit in: `node .claude/journal-runtime/journal.mjs note <<'EOF' … EOF`. It catches up the missing exchanges, appends the synthesis and prints the `Journal:` / `Plan:` trailers. It is safe with hooks too: nothing is written twice.
+- Then `git add` the journals directory yourself (without hooks, nothing stages it) and commit.
+- **Never** use `backfill --force` to update a journal, nor a script of your own: it rebuilds the whole file.
+- The reply of the turn in progress lands in the journal at the next `note`, `sync` or Stop hook.
+- `pause` / `resume` / `discard` apply to every repo of the session.
 
 ## Commit — never on your own initiative
 

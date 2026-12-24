@@ -6,6 +6,7 @@
 // wire up by itself:
 //   node install.mjs [--target claude|antigravity|both] [--dry-run] [--check] [--uninstall] [--hooks-only]
 //          [--dir <path>] [--project <name>] [--verbosity <final|text|text+tools>] [--verbosity-web <…>]
+//   node install.mjs --cloud-snippet   (prints the setup script for cloud environments with several repos)
 //   node install.mjs --statusline [--uninstall]   (user level, Claude Code: quotas for the usage lines)
 // --target antigravity keeps the config in .agents/ and the agent instructions in AGENTS.md (the
 // Antigravity plugin loads its hooks from plugins/journal/hooks.json, as Claude Code does from hooks/).
@@ -19,7 +20,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLOUD_RUNTIME_DIR, CLOUD_RUNTIME_FILES, cloudHookProblems, cloudPluginProblems, defenderExclusionCommand, pluginInstallProblems, resolveJournalDir, withCloudHooks, withCloudPlugin } from './journal-lib.mjs';
+import { CLOUD_RUNTIME_DIR, CLOUD_RUNTIME_FILES, cloudHookProblems, cloudSetupSnippet, cloudPluginProblems, defenderExclusionCommand, pluginInstallProblems, resolveJournalDir, withCloudHooks, withCloudPlugin } from './journal-lib.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SKILL_DIR = path.resolve(SCRIPT_DIR, '..');
@@ -599,6 +600,7 @@ function parseArgs(argv) {
 }
 
 function main() {
+	if (process.argv.includes('--cloud-snippet')) return void process.stdout.write(`${cloudSetupSnippet()}\n`);
 	const opts = parseArgs(process.argv.slice(2));
 	const root = tryGit(process.cwd(), ['rev-parse', '--show-toplevel']) ?? process.cwd();
 	const t = opts.target;

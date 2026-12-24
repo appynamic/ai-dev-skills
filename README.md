@@ -274,7 +274,8 @@ Commit trailers point there portably: `Journal: acme/web-shop/2026-09-29--001-sh
 | --- | --- |
 | *(nothing)* | verbatim writes itself |
 | `/journal <title>` | names the session's journal (draft, auto-titled or existing) |
-| `/journal note` | synthesis + file table — required before a Claude-made commit |
+| `/journal note` | synthesis + file table, appended to the journal — required before a Claude-made commit |
+| `/journal sync` | append the exchanges missing from the journal (session without hooks) |
 | `/journal use <slug>` | continue a journal from another session/machine |
 | `/journal pause` / `resume` | stop/resume recording (before pasting sensitive data) |
 | `/journal discard` | delete this session's draft and stop recording it (a session not worth keeping); `resume` undoes it |
@@ -290,6 +291,15 @@ Naming: `YYYY-MM-DD--NNN-<slug>.md` (`NNN` = the day's sequence, restarts at `00
 - One plugin install serves every project on that machine — journal config stays per-project (`.claude/journal.config.json`), so different repos can use different directories/verbosity.
 - Switching machines: `git pull`, then `/journal use <slug>` in the new session to continue the same journal.
 - The committed `.claude/journal-git-hook.mjs` and `.githooks/prepare-commit-msg` work identically whether or not the plugin is installed on that particular machine — a teammate without the plugin still gets correct trailers on manual commits.
+
+## Claude Code cloud with several repositories
+
+Such a session starts above the clones and loads none of the repos' hooks ([docs](https://code.claude.com/docs/en/settings#settings-in-cloud-sessions)). Since 1.5.6 the journal works there from the session's transcript: each turn goes to the journal of the repo it is about, and the file is only ever appended to.
+
+- **Without any setup**: the `CLAUDE.md` section tells Claude to run `node .claude/journal-runtime/journal.mjs note` before each commit. It adds the missing exchanges, then the synthesis. The last reply of a session is only recorded if a commit follows it.
+- **With hooks** (automatic, plus the commit guard): paste the output of `node install.mjs --cloud-snippet` into the environment's setup script. It declares the hooks in the VM's `~/.claude/settings.json`. The docs don't say whether cloud sessions read that file: check that a new session's first reply creates a journal.
+
+Each repo needs an up-to-date `.claude/journal-runtime/`: run `/journal init` again after updating the plugin, then commit.
 
 ## Troubleshooting
 
